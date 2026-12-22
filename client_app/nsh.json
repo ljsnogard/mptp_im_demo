@@ -1,0 +1,12 @@
+{
+  "name": "MPTP IM Demo",
+  "id": "com.ljsnogard.mptpimdemo",
+  "version": "1.0.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "android": {
+    "targetSdk": 36,
+    "usesCleartextTraffic": true
+  }
+}

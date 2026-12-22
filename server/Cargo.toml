@@ -1,0 +1,32 @@
+[package]
+name = "im_server"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "MPTP IM demo 服务端：房间广播、PEBB 中转与 MPTP 端点。"
+
+[lib]
+name = "im_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "im_server"
+path = "src/main.rs"
+
+[dependencies]
+im_protocol = { path = "../protocol" }
+abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+pebb_mq = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
+rpc_svc_macro = { path = "../../mptp_rpc/crates/rpc_svc_macro" }
+mptp_serving = { path = "../../mptp_rpc/crates/mptp_serving" }
+mptp_smux = { path = "../../mptp_rpc/crates/mptp_smux" }
+smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+futures = { version = "0.3", default-features = false, features = ["alloc"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[dev-dependencies]
+# E2E 测试用真实客户端；默认 `cargo test` 会运行真实连接广播用例。
+im_client = { path = "../client" }

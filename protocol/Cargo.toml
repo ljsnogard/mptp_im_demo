@@ -1,0 +1,13 @@
+[package]
+name = "im_protocol"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "MPTP IM demo 的协议端：DTO、路径常量与类型头元信息。"
+
+[dependencies]
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = ["driver-buffex", "type-id"] }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = ["type-id"] }
+rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
+rpc_svc_macro = { path = "../../mptp_rpc/crates/rpc_svc_macro" }
+abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }

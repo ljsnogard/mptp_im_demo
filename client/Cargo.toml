@@ -1,0 +1,14 @@
+[package]
+name = "im_client"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "MPTP IM demo 的 headless 客户端：MPTP typed Pull/Push 与 UI 事件通道。"
+
+[dependencies]
+im_protocol = { path = "../protocol" }
+rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
+mptp_smux = { path = "../../mptp_rpc/crates/mptp_smux" }
+smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
+buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
