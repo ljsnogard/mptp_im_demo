@@ -21,6 +21,7 @@ use im_protocol::{ChannelPost, ChatMessage};
 use mpmc_chan::{MpmcBuf, MpmcChan};
 
 use crate::{
+    ServerBump,
     channel::{ChannelActor, ChannelCommand, ChannelCommandSender, ChannelSubscription},
     config::K_CHANNEL_COMMAND_CAP,
     error::ImServerError,
@@ -34,14 +35,18 @@ pub(crate) struct ChannelHub {
 
     /// 新频道 actor 的 Ping 间隔。
     ping_interval_: Duration,
+
+    /// 频道 actor 构造消息 DTO 时使用的长期 arena。
+    bump_: ServerBump,
 }
 
 impl ChannelHub {
     /// 以给定 Ping 间隔构造空句柄表。
-    pub(crate) fn new_(ping_interval_: Duration) -> Self {
+    pub(crate) fn new_(ping_interval_: Duration, bump_: ServerBump) -> Self {
         ChannelHub {
             channels_: Arc::new(RwLock::new(HashMap::new())),
             ping_interval_,
+            bump_,
         }
     }
 
@@ -70,7 +75,13 @@ impl ChannelHub {
         let buffer_: MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP> = MpmcBuf::new();
         let (sender_, receiver_) =
             MpmcChan::<ChannelCommand, K_CHANNEL_COMMAND_CAP, _, _>::new(buffer_);
-        let actor_ = ChannelActor::new_(receiver_, room_id_, channel_id_, self.ping_interval_)?;
+        let actor_ = ChannelActor::new_(
+            receiver_,
+            room_id_,
+            channel_id_,
+            self.ping_interval_,
+            self.bump_.clone(),
+        )?;
         let runtime_ = abs_art_facade::default_rt_();
         let scope_ = runtime_.local_scope();
         scope_.spawn_local(actor_.run_async_()).detach();
@@ -100,10 +111,10 @@ impl ChannelHub {
         &self,
         room_id_: u64,
         channel_id_: u64,
-        post_: ChannelPost,
+        post_: ChannelPost<ServerBump>,
         sender_id_: u64,
         sender_name_: String,
-    ) -> Result<ChatMessage, ImServerError> {
+    ) -> Result<ChatMessage<ServerBump>, ImServerError> {
         let command_tx_ = self.get_or_create_(room_id_, channel_id_)?;
         let (reply_, receiver_) = oneshot::channel();
         command_tx_
@@ -132,6 +143,11 @@ mod tests_ {
     use super::*;
     use crate::channel::next_event_async;
 
+    /// 测试用 arena（服务端默认策略）。
+    fn test_bump_() -> ServerBump {
+        crate::serving::types::request_bump_().expect("测试 bump 初始化")
+    }
+
     /// 测试多个 Pull 订阅者从各自独立 reader 收到同一条频道消息。
     /// Test that multiple Pull subscribers receive the same channel message from
     /// independent readers.
@@ -147,7 +163,7 @@ mod tests_ {
     ///   room/channel/sender fields.
     #[compio::test]
     async fn multi_reader_receives_same_message_() {
-        let hub_ = ChannelHub::new_(Duration::from_secs(3600u64));
+        let hub_ = ChannelHub::new_(Duration::from_secs(3600u64), test_bump_());
         let mut sub_a_ = hub_.join_channel_async_(3u64, 5u64).await.expect("订阅 A");
         let mut sub_b_ = hub_.join_channel_async_(3u64, 5u64).await.expect("订阅 B");
 
@@ -156,7 +172,7 @@ mod tests_ {
                 3u64,
                 5u64,
                 ChannelPost {
-                    text: "hello channel".to_string(),
+                    text: abs_str::String::from_str_in("hello channel", test_bump_()),
                 },
                 7u64,
                 "alice".to_string(),
@@ -167,8 +183,8 @@ mod tests_ {
         assert_eq!(message_.room_id, 3u64);
         assert_eq!(message_.channel_id, 5u64);
         assert_eq!(message_.sender_id, 7u64);
-        assert_eq!(message_.sender, "alice");
-        assert_eq!(message_.text, "hello channel");
+        assert_eq!(message_.sender.as_str(), "alice");
+        assert_eq!(message_.text.as_str(), "hello channel");
         assert!(message_.timestamp_ms > 0u64);
 
         let expected_ = ChannelEvent::Message(message_.clone());
@@ -195,7 +211,7 @@ mod tests_ {
     /// - Verdict: a `Ping` arrives within three seconds.
     #[compio::test]
     async fn ping_is_written_when_idle_() {
-        let hub_ = ChannelHub::new_(Duration::from_millis(20u64));
+        let hub_ = ChannelHub::new_(Duration::from_millis(20u64), test_bump_());
         let mut sub_ = hub_.join_channel_async_(3u64, 5u64).await.expect("订阅");
         let runtime_ = abs_art_facade::default_rt_();
         let event_ = abs_art_facade::TrTime::timeout(
@@ -223,7 +239,7 @@ mod tests_ {
     ///   seq=1 then seq=2.
     #[compio::test]
     async fn join_starts_at_tail_() {
-        let hub_ = ChannelHub::new_(Duration::from_secs(3600u64));
+        let hub_ = ChannelHub::new_(Duration::from_secs(3600u64), test_bump_());
         let mut old_sub_ = hub_.join_channel_async_(3u64, 5u64).await.expect("老订阅");
 
         let first_ = hub_
@@ -231,7 +247,7 @@ mod tests_ {
                 3u64,
                 5u64,
                 ChannelPost {
-                    text: "before join".to_string(),
+                    text: abs_str::String::from_str_in("before join", test_bump_()),
                 },
                 7u64,
                 "alice".to_string(),
@@ -246,7 +262,7 @@ mod tests_ {
                 3u64,
                 5u64,
                 ChannelPost {
-                    text: "after join".to_string(),
+                    text: abs_str::String::from_str_in("after join", test_bump_()),
                 },
                 7u64,
                 "alice".to_string(),

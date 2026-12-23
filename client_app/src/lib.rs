@@ -22,7 +22,7 @@
 
 use std::rc::Rc;
 
-use im_client::{ChatConnection, ClientEvent, SendError, start};
+use im_client::{ChatConnection, ClientBump, ClientEvent, SendError, start};
 use im_protocol::{ChannelInfo, ChannelKind, ChatMessage, RoomInfo, UserInfo};
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
@@ -68,15 +68,15 @@ pub fn App() -> impl IntoElement {
 
     // 连接与认证状态。
     let status = signal(SharedString::from("未连接"));
-    let user = signal(Option::<UserInfo>::None);
+    let user = signal(Option::<UserInfo<ClientBump>>::None);
     let connecting = signal(false);
     let generation = signal(0u64);
 
     // 房间 / 频道 / 消息状态。
-    let rooms = signal(Vec::<RoomInfo>::new());
+    let rooms = signal(Vec::<RoomInfo<ClientBump>>::new());
     let selected_room = signal(Option::<u64>::None);
     let selected_channel = signal(Option::<u64>::None);
-    let messages = signal(Vec::<ChatMessage>::new());
+    let messages = signal(Vec::<ChatMessage<ClientBump>>::new());
     let draft = signal(String::new());
 
     // 聊天室面板与创建频道表单。
@@ -95,14 +95,14 @@ pub fn App() -> impl IntoElement {
             .get()
             .into_iter()
             .filter(|room_| room_.joined)
-            .collect::<Vec<RoomInfo>>()
+            .collect::<Vec<RoomInfo<ClientBump>>>()
     });
     let other_rooms = computed(move || {
         rooms
             .get()
             .into_iter()
             .filter(|room_| !room_.joined)
-            .collect::<Vec<RoomInfo>>()
+            .collect::<Vec<RoomInfo<ClientBump>>>()
     });
     let selected_room_info = computed(move || {
         let room_id_ = selected_room.get()?;
@@ -124,7 +124,7 @@ pub fn App() -> impl IntoElement {
                     .channels
                     .into_iter()
                     .filter(|channel_| channel_.kind == ChannelKind::Text)
-                    .collect::<Vec<ChannelInfo>>()
+                    .collect::<Vec<ChannelInfo<ClientBump>>>()
             })
             .unwrap_or_default()
     });
@@ -136,7 +136,7 @@ pub fn App() -> impl IntoElement {
                     .channels
                     .into_iter()
                     .filter(|channel_| channel_.kind == ChannelKind::Voice)
-                    .collect::<Vec<ChannelInfo>>()
+                    .collect::<Vec<ChannelInfo<ClientBump>>>()
             })
             .unwrap_or_default()
     });
@@ -261,7 +261,7 @@ pub fn App() -> impl IntoElement {
                                         .channels
                                         .into_iter()
                                         .find(|c_| c_.id == channel_id)
-                                        .map(|c_| c_.name)
+                                        .map(|c_| c_.name.as_str().to_string())
                                 })
                                 .unwrap_or_else(|| channel_id.to_string());
                             status.set(SharedString::from(format!("已进入 #{channel_name_}")));
@@ -655,7 +655,7 @@ pub fn App() -> impl IntoElement {
                         text(move || {
                             selected_room_info
                                 .get()
-                                .map(|room_| room_.name)
+                                .map(|room_| room_.name.as_str().to_string())
                                 .unwrap_or_else(|| "未选择聊天室".to_string())
                         })
                         .text_size(px(14.0))
@@ -743,7 +743,7 @@ pub fn App() -> impl IntoElement {
                                 })
                                 .child(text("#").text_size(px(12.0)).text_color(C_MUTED))
                                 .child(
-                                    text(move || channel_.get().name)
+                                    text(move || channel_.get().name.as_str().to_string())
                                         .text_size(px(13.0))
                                         .text_color(C_TEXT),
                                 )
@@ -775,7 +775,7 @@ pub fn App() -> impl IntoElement {
                                 })
                                 .child(text("🔊").text_size(px(12.0)).text_color(C_MUTED))
                                 .child(
-                                    text(move || channel_.get().name)
+                                    text(move || channel_.get().name.as_str().to_string())
                                         .text_size(px(13.0))
                                         .text_color(C_MUTED),
                                 )
@@ -794,7 +794,7 @@ pub fn App() -> impl IntoElement {
                     .child(
                         text(move || {
                             user.get()
-                                .map(|user_| user_.username)
+                                .map(|user_| user_.username.as_str().to_string())
                                 .unwrap_or_else(|| String::from("未登录"))
                         })
                         .text_size(px(12.0))
@@ -826,11 +826,7 @@ pub fn App() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .child(
-                                text("聊天室")
-                                    .text_size(px(18.0))
-                                    .text_color(C_TEXT),
-                            )
+                            .child(text("聊天室").text_size(px(18.0)).text_color(C_TEXT))
                             .child(action_button_("关闭", false, move || close_panel_3())),
                     )
                     .child(
@@ -863,11 +859,7 @@ pub fn App() -> impl IntoElement {
                                     .child(action_button_("创建", true, move || create_room_3())),
                             ),
                     )
-                    .child(
-                        text("可加入")
-                            .text_size(px(12.0))
-                            .text_color(C_MUTED),
-                    )
+                    .child(text("可加入").text_size(px(12.0)).text_color(C_MUTED))
                     .child(each(
                         other_rooms,
                         |room_| room_.id,
@@ -882,7 +874,7 @@ pub fn App() -> impl IntoElement {
                                 .rounded(px(4.0))
                                 .bg(C_SIDEBAR)
                                 .child(
-                                    text(move || room_.get().name)
+                                    text(move || room_.get().name.as_str().to_string())
                                         .text_size(px(13.0))
                                         .text_color(C_TEXT),
                                 )
@@ -891,11 +883,7 @@ pub fn App() -> impl IntoElement {
                                 }))
                         },
                     ))
-                    .child(
-                        text("已加入")
-                            .text_size(px(12.0))
-                            .text_color(C_MUTED),
-                    )
+                    .child(text("已加入").text_size(px(12.0)).text_color(C_MUTED))
                     .child(each(
                         joined_rooms,
                         |room_| room_.id,
@@ -910,7 +898,7 @@ pub fn App() -> impl IntoElement {
                                 .rounded(px(4.0))
                                 .bg(C_SIDEBAR)
                                 .child(
-                                    text(move || room_.get().name)
+                                    text(move || room_.get().name.as_str().to_string())
                                         .text_size(px(13.0))
                                         .text_color(C_TEXT),
                                 )
@@ -998,16 +986,24 @@ pub fn App() -> impl IntoElement {
                                                     .gap_2()
                                                     .w_full()
                                                     .child(
-                                                        text(move || message_.get().sender)
-                                                            .text_size(px(14.0))
-                                                            .text_color(C_ACCENT),
+                                                        text(move || {
+                                                            message_
+                                                                .get()
+                                                                .sender
+                                                                .as_str()
+                                                                .to_string()
+                                                        })
+                                                        .text_size(px(14.0))
+                                                        .text_color(C_ACCENT),
                                                     )
                                                     .child(
-                                                        text(move || message_.get().text)
-                                                            .flex_1()
-                                                            .text_size(px(14.0))
-                                                            .text_color(C_TEXT)
-                                                            .whitespace_normal(),
+                                                        text(move || {
+                                                            message_.get().text.as_str().to_string()
+                                                        })
+                                                        .flex_1()
+                                                        .text_size(px(14.0))
+                                                        .text_color(C_TEXT)
+                                                        .whitespace_normal(),
                                                     )
                                             },
                                         ))

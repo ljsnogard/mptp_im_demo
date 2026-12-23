@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 im_protocol = { path = "../protocol" }
+# DTO 字段的 allocator-aware 字符串在服务端构造 / 转换时直接使用。
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = ["str_alloc"] }
 # 运行时门面：默认后端 compio；业务代码只经 abs_art 取运行时能力。
 abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
 compio = { version = "0.19", features = ["net", "macros", "time", "runtime", "polling"] }

@@ -19,13 +19,14 @@
 
 mod account;
 mod auth_service;
+mod dto;
 mod errors;
 mod handlers;
 mod middleware;
 mod rooms;
 mod router;
 mod transport;
-mod types;
+pub(crate) mod types;
 
 pub(crate) use account::AccountController;
 pub(crate) use auth_service::AuthServiceImpl;

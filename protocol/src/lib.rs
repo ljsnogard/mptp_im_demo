@@ -11,6 +11,15 @@
 //! - 每个文字频道有自己的 `Pull .../events`（[`ChannelEvent`]）与 `Push .../messages`
 //!   （[`ChannelPost`]）端点；语音频道只作为元数据出现。
 //!
+//! # allocator 参数 `B`
+//!
+//! 所有 DTO 带一个 allocator 类型参数 `B`，字段直接写 `abs_str::String<B>` /
+//! `Vec<T, B>` 等 allocator-aware 类型。结构体声明处的约束是 denco 识别 allocator 参数
+//! 所需的最小集合 `B: Allocator`（嵌套 DTO 的内部子机只传播这一约束）；协议 trait、
+//! 类型头辅助与 `rpc_svc_macro` 生成的调用点使用 `B: TrBumpListAlloc + AllocatorClone`，
+//! 因此调用方按 `RoomInfo<B>` 实例化时可直接以 `BumpListAlloc` 作为 `B`。allocator
+//! 不参与 wire 与 `TrHasTypeId` 指纹。
+//!
 //! # `im_protocol`
 //!
 //! Protocol-side contract for the real-product IM demo: DTOs for auth, rooms, channels
@@ -18,13 +27,16 @@
 //! deliberately does not depend on the server framework or transport.
 
 #![no_std]
+#![feature(allocator_ext)]
 #![feature(associated_type_defaults)]
 
 extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
+use core::alloc::AllocatorClone;
 
 use abs_cancel::TrMayCancel;
+use bumplist_alloc::TrBumpListAlloc;
 use denco_macro::{Decode, Encode, TrHasTypeId};
 use rpc_core_v1::{
     messaging::RpcResult,
@@ -189,21 +201,33 @@ pub enum ChannelKind {
 
 /// 一个已注册用户的最小公开信息。
 ///
+/// `B` 是承载字符串分配的 arena；wire 与类型指纹不随 `B` 改变。
+///
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::UserInfo;
 ///
-/// let user = UserInfo { id: 1, username: "alice".into() };
-/// assert_eq!(user.username, "alice");
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let user = UserInfo {
+///         id: 1,
+///         username: abs_str::String::from_str_in("alice", bump),
+///     };
+///     assert_eq!(user.username.as_str(), "alice");
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct UserInfo {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct UserInfo<B: core::alloc::Allocator> {
     /// 用户数字标识。
     pub id: u64,
 
     /// 用户名（唯一）。
-    pub username: String,
+    pub username: abs_str::String<B>,
 }
 
 /// 登录/注册成功后的会话信息。
@@ -213,21 +237,31 @@ pub struct UserInfo {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::{SessionInfo, UserInfo};
 ///
-/// let session = SessionInfo {
-///     token: "opaque".into(),
-///     user: UserInfo { id: 1, username: "alice".into() },
-/// };
-/// assert_eq!(session.user.id, 1);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let session = SessionInfo {
+///         token: abs_str::String::from_str_in("opaque", bump.clone()),
+///         user: UserInfo {
+///             id: 1,
+///             username: abs_str::String::from_str_in("alice", bump),
+///         },
+///     };
+///     assert_eq!(session.user.id, 1);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct SessionInfo {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct SessionInfo<B: core::alloc::Allocator> {
     /// 不透明会话 token（只能通过安全信道传输）。
-    pub token: String,
+    pub token: abs_str::String<B>,
 
     /// 该会话对应的用户。
-    pub user: UserInfo,
+    pub user: UserInfo<B>,
 }
 
 /// 一个频道的描述。
@@ -235,18 +269,25 @@ pub struct SessionInfo {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::{ChannelInfo, ChannelKind};
 ///
-/// let channel = ChannelInfo {
-///     id: 2,
-///     room_id: 1,
-///     name: "general".into(),
-///     kind: ChannelKind::Text,
-/// };
-/// assert_eq!(channel.kind, ChannelKind::Text);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let channel = ChannelInfo {
+///         id: 2,
+///         room_id: 1,
+///         name: abs_str::String::from_str_in("general", bump),
+///         kind: ChannelKind::Text,
+///     };
+///     assert_eq!(channel.kind, ChannelKind::Text);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct ChannelInfo {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct ChannelInfo<B: core::alloc::Allocator> {
     /// 频道标识。
     pub id: u64,
 
@@ -254,7 +295,7 @@ pub struct ChannelInfo {
     pub room_id: u64,
 
     /// 频道名（同一房间内唯一）。
-    pub name: String,
+    pub name: abs_str::String<B>,
 
     /// 频道种类。
     pub kind: ChannelKind,
@@ -267,24 +308,31 @@ pub struct ChannelInfo {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::RoomInfo;
 ///
-/// let room = RoomInfo {
-///     id: 1,
-///     name: "general".into(),
-///     owner_id: 1,
-///     joined: true,
-///     channels: Vec::new(),
-/// };
-/// assert!(room.joined);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let room = RoomInfo {
+///         id: 1,
+///         name: abs_str::String::from_str_in("general", bump.clone()),
+///         owner_id: 1,
+///         joined: true,
+///         channels: alloc::vec::Vec::new_in(bump),
+///     };
+///     assert!(room.joined);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct RoomInfo {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct RoomInfo<B: core::alloc::Allocator> {
     /// 房间标识。
     pub id: u64,
 
     /// 房间名（全局唯一）。
-    pub name: String,
+    pub name: abs_str::String<B>,
 
     /// 创建者的用户标识。
     pub owner_id: u64,
@@ -293,7 +341,7 @@ pub struct RoomInfo {
     pub joined: bool,
 
     /// 房间内的频道，按创建顺序排列。
-    pub channels: Vec<ChannelInfo>,
+    pub channels: Vec<ChannelInfo<B>, B>,
 }
 
 /// 房间列表响应。
@@ -301,15 +349,24 @@ pub struct RoomInfo {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::RoomList;
 ///
-/// let list = RoomList { rooms: Vec::new() };
-/// assert!(list.rooms.is_empty());
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let list = RoomList {
+///         rooms: alloc::vec::Vec::new_in(bump),
+///     };
+///     assert!(list.rooms.is_empty());
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct RoomList {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct RoomList<B: core::alloc::Allocator> {
     /// 当前可见的全部房间。
-    pub rooms: Vec<RoomInfo>,
+    pub rooms: Vec<RoomInfo<B>, B>,
 }
 
 /// 频道列表响应。
@@ -317,15 +374,24 @@ pub struct RoomList {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::ChannelList;
 ///
-/// let list = ChannelList { channels: Vec::new() };
-/// assert!(list.channels.is_empty());
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let list = ChannelList {
+///         channels: alloc::vec::Vec::new_in(bump),
+///     };
+///     assert!(list.channels.is_empty());
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct ChannelList {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct ChannelList<B: core::alloc::Allocator> {
     /// 指定房间内的频道。
-    pub channels: Vec<ChannelInfo>,
+    pub channels: Vec<ChannelInfo<B>, B>,
 }
 
 /// 创建房间的请求体。
@@ -333,31 +399,58 @@ pub struct ChannelList {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::CreateRoom;
 ///
-/// let request = CreateRoom { name: "rust".into() };
-/// assert_eq!(request.name, "rust");
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let request = CreateRoom {
+///         name: abs_str::String::from_str_in("rust", bump),
+///     };
+///     assert_eq!(request.name.as_str(), "rust");
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct CreateRoom {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct CreateRoom<B: core::alloc::Allocator> {
     /// 新房间名。
-    pub name: String,
+    pub name: abs_str::String<B>,
 }
 
 /// 加入房间的请求体。
 ///
+/// `_alloc` 只用于占住 allocator 类型参数，不参与 wire；协议 DTO 统一以 `B` 参数化，
+/// 即使字段本身不含需要分配的内存。
+///
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use core::marker::PhantomData;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::JoinRoom;
 ///
-/// let request = JoinRoom { room_id: 7 };
-/// assert_eq!(request.room_id, 7);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>() {
+///     let request: JoinRoom<B> = JoinRoom {
+///         room_id: 7,
+///         _alloc: PhantomData,
+///     };
+///     assert_eq!(request.room_id, 7);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct JoinRoom {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct JoinRoom<B: core::alloc::Allocator> {
     /// 要加入的房间标识。
     pub room_id: u64,
+
+    /// allocator 类型占位，不参与 wire。
+    #[doc(hidden)]
+    pub _alloc: core::marker::PhantomData<B>,
 }
 
 /// 创建频道的请求体。
@@ -365,15 +458,25 @@ pub struct JoinRoom {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::{ChannelKind, CreateChannel};
 ///
-/// let request = CreateChannel { name: "random".into(), kind: ChannelKind::Text };
-/// assert_eq!(request.kind, ChannelKind::Text);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let request = CreateChannel {
+///         name: abs_str::String::from_str_in("random", bump),
+///         kind: ChannelKind::Text,
+///     };
+///     assert_eq!(request.kind, ChannelKind::Text);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct CreateChannel {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct CreateChannel<B: core::alloc::Allocator> {
     /// 新频道名。
-    pub name: String,
+    pub name: abs_str::String<B>,
 
     /// 新频道种类。
     pub kind: ChannelKind,
@@ -384,14 +487,30 @@ pub struct CreateChannel {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use core::marker::PhantomData;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::Ack;
 ///
-/// assert_eq!(Ack { ok: true }, Ack { ok: true });
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>() {
+///     let ack: Ack<B> = Ack {
+///         ok: true,
+///         _alloc: PhantomData,
+///     };
+///     assert!(ack.ok);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct Ack {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct Ack<B: core::alloc::Allocator> {
     /// 操作是否成功。
     pub ok: bool,
+
+    /// allocator 类型占位，不参与 wire。
+    #[doc(hidden)]
+    pub _alloc: core::marker::PhantomData<B>,
 }
 
 /// 客户端通过某文字频道的 `Push` 流发送的一条消息。
@@ -401,15 +520,24 @@ pub struct Ack {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::ChannelPost;
 ///
-/// let post = ChannelPost { text: "hello".into() };
-/// assert_eq!(post.text, "hello");
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let post = ChannelPost {
+///         text: abs_str::String::from_str_in("hello", bump),
+///     };
+///     assert_eq!(post.text.as_str(), "hello");
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct ChannelPost {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct ChannelPost<B: core::alloc::Allocator> {
     /// 消息正文。
-    pub text: String,
+    pub text: abs_str::String<B>,
 }
 
 /// 服务端广播到某文字频道的一条聊天消息。
@@ -417,21 +545,28 @@ pub struct ChannelPost {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::ChatMessage;
 ///
-/// let message = ChatMessage {
-///     seq: 1,
-///     room_id: 1,
-///     channel_id: 2,
-///     sender_id: 3,
-///     sender: "alice".into(),
-///     text: "hello".into(),
-///     timestamp_ms: 1_700_000_000_000,
-/// };
-/// assert_eq!(message.seq, 1);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>(bump: B) {
+///     let message = ChatMessage {
+///         seq: 1,
+///         room_id: 1,
+///         channel_id: 2,
+///         sender_id: 3,
+///         sender: abs_str::String::from_str_in("alice", bump.clone()),
+///         text: abs_str::String::from_str_in("hello", bump),
+///         timestamp_ms: 1_700_000_000_000,
+///     };
+///     assert_eq!(message.seq, 1);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub struct ChatMessage {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub struct ChatMessage<B: core::alloc::Allocator> {
     /// 频道内由服务端分配的单调序号。
     pub seq: u64,
 
@@ -445,10 +580,10 @@ pub struct ChatMessage {
     pub sender_id: u64,
 
     /// 发送者用户名。
-    pub sender: String,
+    pub sender: abs_str::String<B>,
 
     /// 消息正文。
-    pub text: String,
+    pub text: abs_str::String<B>,
 
     /// 服务端接收消息时的 Unix 毫秒时间戳。
     pub timestamp_ms: u64,
@@ -462,19 +597,273 @@ pub struct ChatMessage {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::ChannelEvent;
 ///
-/// let event = ChannelEvent::Ping;
-/// assert_eq!(event, ChannelEvent::Ping);
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>() {
+///     let event: ChannelEvent<B> = ChannelEvent::Ping;
+///     assert_eq!(event, ChannelEvent::Ping);
+/// }
 /// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, Eq, TrHasTypeId)]
-pub enum ChannelEvent {
+#[derive(Clone, Decode, Encode, TrHasTypeId)]
+pub enum ChannelEvent<B: core::alloc::Allocator> {
     /// 一条频道聊天消息。
-    Message(ChatMessage),
+    Message(ChatMessage<B>),
 
     /// 空闲心跳事件。
     Ping,
 }
+
+// 手写 Debug / PartialEq / Eq：`BumpListAlloc` 不实现 Debug / PartialEq，而字段里的
+// `abs_str::String<B>` / `Vec<T, B>` 在 `B: Allocator` 下已经能比较与打印；derive 会把
+// 不必要的 `B: Debug` / `B: PartialEq` 约束加到 DTO 上，导致 `DefaultBump` 无法使用。
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for UserInfo<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UserInfo")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for UserInfo<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.username == other.username
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for UserInfo<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for SessionInfo<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionInfo")
+            .field("token", &self.token)
+            .field("user", &self.user)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for SessionInfo<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.token == other.token && self.user == other.user
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for SessionInfo<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for ChannelInfo<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChannelInfo")
+            .field("id", &self.id)
+            .field("room_id", &self.room_id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for ChannelInfo<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.room_id == other.room_id
+            && self.name == other.name
+            && self.kind == other.kind
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for ChannelInfo<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for RoomInfo<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RoomInfo")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("owner_id", &self.owner_id)
+            .field("joined", &self.joined)
+            .field("channels", &self.channels)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for RoomInfo<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.owner_id == other.owner_id
+            && self.joined == other.joined
+            && self.channels == other.channels
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for RoomInfo<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for RoomList<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RoomList")
+            .field("rooms", &self.rooms)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for RoomList<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.rooms == other.rooms
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for RoomList<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for ChannelList<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChannelList")
+            .field("channels", &self.channels)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for ChannelList<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.channels == other.channels
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for ChannelList<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for CreateRoom<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CreateRoom")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for CreateRoom<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for CreateRoom<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for JoinRoom<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JoinRoom")
+            .field("room_id", &self.room_id)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for JoinRoom<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.room_id == other.room_id
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for JoinRoom<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for CreateChannel<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CreateChannel")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for CreateChannel<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.kind == other.kind
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for CreateChannel<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for Ack<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ack").field("ok", &self.ok).finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for Ack<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ok == other.ok
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for Ack<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for ChannelPost<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChannelPost")
+            .field("text", &self.text)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for ChannelPost<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for ChannelPost<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for ChatMessage<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChatMessage")
+            .field("seq", &self.seq)
+            .field("room_id", &self.room_id)
+            .field("channel_id", &self.channel_id)
+            .field("sender_id", &self.sender_id)
+            .field("sender", &self.sender)
+            .field("text", &self.text)
+            .field("timestamp_ms", &self.timestamp_ms)
+            .finish()
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for ChatMessage<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.seq == other.seq
+            && self.room_id == other.room_id
+            && self.channel_id == other.channel_id
+            && self.sender_id == other.sender_id
+            && self.sender == other.sender
+            && self.text == other.text
+            && self.timestamp_ms == other.timestamp_ms
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for ChatMessage<B> {}
+
+impl<B: TrBumpListAlloc + AllocatorClone> core::fmt::Debug for ChannelEvent<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ChannelEvent::Message(message) => f
+                .debug_tuple("ChannelEvent::Message")
+                .field(message)
+                .finish(),
+            ChannelEvent::Ping => f.write_str("ChannelEvent::Ping"),
+        }
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> PartialEq for ChannelEvent<B> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ChannelEvent::Message(left), ChannelEvent::Message(right)) => left == right,
+            (ChannelEvent::Ping, ChannelEvent::Ping) => true,
+            _ => false,
+        }
+    }
+}
+
+impl<B: TrBumpListAlloc + AllocatorClone> Eq for ChannelEvent<B> {}
 
 /// 生成 `im/v1/rooms/{room_id}` 的 location。
 ///
@@ -543,16 +932,23 @@ pub fn channel_messages_location(room_id: u64, channel_id: u64) -> String {
 /// 聊天室认证服务契约：注册与登录。
 ///
 /// 两个方法都是公开端点（无需 `Authorization`）；成功时返回 [`SessionInfo`]，其中
-/// `token` 用于后续所有受保护请求。
+/// `token` 用于后续所有受保护请求。`B` 是两端各自选择的 arena：客户端使用
+/// `PluggableMptpClient` 的 bump，服务端使用 `MptpContext` 的 bump。
 ///
 /// # Examples
 ///
 /// ```no_run
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::AuthService;
-/// fn _assert_trait_is_object_usable<T: AuthService>() {}
+///
+/// fn _assert_trait_is_object_usable<B: TrBumpListAlloc + AllocatorClone, T: AuthService<B>>() {}
 /// ```
 #[rpc(service = "im/v1/auth", api = AuthSvc)]
-pub trait AuthService {
+pub trait AuthService<B: TrBumpListAlloc + AllocatorClone> {
     /// 注册新用户并自动登录。
     ///
     /// 用户名无法满足校验、已被占用时返回业务错误；密码由服务端以 Argon2id 哈希后
@@ -561,7 +957,7 @@ pub trait AuthService {
         &self,
         username: String,
         password: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo>>;
+    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo<B>>>;
 
     /// 用用户名与密码登录。
     ///
@@ -570,7 +966,7 @@ pub trait AuthService {
         &self,
         username: String,
         password: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo>>;
+    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo<B>>>;
 }
 
 /// 文字频道事件 `Pull` 端点的类型头元信息。
@@ -580,18 +976,25 @@ pub trait AuthService {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::channel_events_info;
 ///
-/// let info = channel_events_info();
-/// assert!(info.response_suffix().is_some());
-/// assert!(info.accept().is_some());
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>() {
+///     let info = channel_events_info::<B>();
+///     assert!(info.response_suffix().is_some());
+///     assert!(info.accept().is_some());
+/// }
 /// ```
-pub fn channel_events_info() -> RpcDataTypeInfo {
+pub fn channel_events_info<B: TrBumpListAlloc + AllocatorClone>() -> RpcDataTypeInfo {
     RpcDataTypeInfo::new(BodyCodec::MsgPack)
-        .with_response_suffix(ChannelEvent::DATA_TYPE_ID)
+        .with_response_suffix(<ChannelEvent<B> as TrDataTypeId>::DATA_TYPE_ID)
         .with_accept(AcceptType::new(
             BodyCodec::MsgPack,
-            Some(ChannelEvent::DATA_TYPE_ID),
+            Some(<ChannelEvent<B> as TrDataTypeId>::DATA_TYPE_ID),
         ))
 }
 
@@ -602,14 +1005,22 @@ pub fn channel_events_info() -> RpcDataTypeInfo {
 /// # Examples
 ///
 /// ```
+/// #![feature(allocator_ext)]
+/// extern crate alloc;
+///
+/// use core::alloc::AllocatorClone;
+/// use bumplist_alloc::TrBumpListAlloc;
 /// use im_protocol::channel_messages_info;
 ///
-/// let info = channel_messages_info();
-/// assert!(info.request_suffix().is_some());
-/// assert!(info.accept().is_none());
+/// fn demo<B: TrBumpListAlloc + AllocatorClone>() {
+///     let info = channel_messages_info::<B>();
+///     assert!(info.request_suffix().is_some());
+///     assert!(info.accept().is_none());
+/// }
 /// ```
-pub fn channel_messages_info() -> RpcDataTypeInfo {
-    RpcDataTypeInfo::new(BodyCodec::MsgPack).with_request_suffix(ChannelPost::DATA_TYPE_ID)
+pub fn channel_messages_info<B: TrBumpListAlloc + AllocatorClone>() -> RpcDataTypeInfo {
+    RpcDataTypeInfo::new(BodyCodec::MsgPack)
+        .with_request_suffix(<ChannelPost<B> as TrDataTypeId>::DATA_TYPE_ID)
 }
 
 #[cfg(test)]
@@ -676,15 +1087,24 @@ mod tests_ {
     /// - Means: build pull/push info and inspect suffix and accept accessors.
     /// - Verdict: Pull has a response suffix and accept; Push has a request suffix and no
     ///   accept.
+    type TestBump =
+        bumplist_alloc::BumpListAlloc<bumplist_alloc::BigPage<bumplist_alloc::SegregatedFit>>;
+
     #[test]
     fn type_info_directions_() {
-        let pull = channel_events_info();
-        assert_eq!(pull.response_suffix(), Some(ChannelEvent::DATA_TYPE_ID));
+        let pull = channel_events_info::<TestBump>();
+        assert_eq!(
+            pull.response_suffix(),
+            Some(<ChannelEvent<TestBump> as TrDataTypeId>::DATA_TYPE_ID)
+        );
         assert_eq!(pull.request_suffix(), None);
         assert!(pull.accept().is_some());
 
-        let push = channel_messages_info();
-        assert_eq!(push.request_suffix(), Some(ChannelPost::DATA_TYPE_ID));
+        let push = channel_messages_info::<TestBump>();
+        assert_eq!(
+            push.request_suffix(),
+            Some(<ChannelPost<TestBump> as TrDataTypeId>::DATA_TYPE_ID)
+        );
         assert_eq!(push.response_suffix(), None);
         assert!(push.accept().is_none());
     }

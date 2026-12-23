@@ -34,24 +34,31 @@ use pebb_mq::{
     Blackhole, Pebb, PebbConfig, PebbConsumerError, PebbReader, PebbSegmRef, PebbWriter,
 };
 
-use crate::config::{
-    K_CHANNEL_COMMAND_CAP, K_PEBB_BATCH_ITEMS, K_PEBB_HIGH_WATER, K_PEBB_MAX_PAGES,
-    K_PEBB_PAGE_SIZE,
+use crate::{
+    ServerBump,
+    config::{
+        K_CHANNEL_COMMAND_CAP, K_PEBB_BATCH_ITEMS, K_PEBB_HIGH_WATER, K_PEBB_MAX_PAGES,
+        K_PEBB_PAGE_SIZE,
+    },
+    error::ImServerError,
 };
-use crate::error::ImServerError;
 
 /// 频道 PEBB 的共享所有者：`Shared` + `CoreAlloc` 满足 `PebbReader` 克隆与
 /// `TryClone` 约定，避免无理由使用 `Arc`。
-pub(crate) type ChannelPebbShared = Shared<Pebb<ChannelEvent, Blackhole, CoreAlloc>, CoreAlloc>;
+pub(crate) type ChannelPebbShared =
+    Shared<Pebb<ChannelEvent<ServerBump>, Blackhole, CoreAlloc>, CoreAlloc>;
 
 /// 频道 PEBB 写端类型（actor 独占）。
-pub(crate) type ChannelWriter = PebbWriter<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
+pub(crate) type ChannelWriter =
+    PebbWriter<ChannelPebbShared, ChannelEvent<ServerBump>, Blackhole, CoreAlloc>;
 
 /// 频道 PEBB 读端类型（base reader 与每个订阅者各一份）。
-pub(crate) type ChannelReader = PebbReader<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
+pub(crate) type ChannelReader =
+    PebbReader<ChannelPebbShared, ChannelEvent<ServerBump>, Blackhole, CoreAlloc>;
 
 /// PEBB 读段类型。
-type ChannelSegmRef<'a> = PebbSegmRef<'a, ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
+type ChannelSegmRef<'a> =
+    PebbSegmRef<'a, ChannelPebbShared, ChannelEvent<ServerBump>, Blackhole, CoreAlloc>;
 
 /// 一个订阅者的频道事件读端。
 ///
@@ -91,13 +98,13 @@ pub(crate) enum ChannelCommand {
     /// 发布一条频道消息：actor 分配 `seq` 与 Unix 毫秒时间并写入 PEBB。
     Publish {
         /// 客户端提交的消息正文。
-        post_: ChannelPost,
+        post_: ChannelPost<ServerBump>,
         /// 通过认证的发送者用户标识。
         sender_id_: u64,
         /// 通过认证的发送者用户名。
         sender_: String,
         /// actor 的回复通道，携带分配后的完整消息。
-        reply_: oneshot::Sender<Result<ChatMessage, ImServerError>>,
+        reply_: oneshot::Sender<Result<ChatMessage<ServerBump>, ImServerError>>,
     },
 }
 
@@ -141,6 +148,9 @@ pub(crate) struct ChannelActor {
 
     /// 写入 `Ping` 的间隔。
     ping_interval_: Duration,
+
+    /// 构造频道消息 DTO 时使用的长期 arena。
+    bump_: ServerBump,
 }
 
 impl ChannelActor {
@@ -150,13 +160,14 @@ impl ChannelActor {
         room_id_: u64,
         channel_id_: u64,
         ping_interval_: Duration,
+        bump_: ServerBump,
     ) -> Result<Self, ImServerError> {
         let pebb_config_ = PebbConfig::new(K_PEBB_PAGE_SIZE, K_PEBB_MAX_PAGES)
             .map_err(ImServerError::pebb_config_)?;
         let pebb_config_ = pebb_config_
             .with_high_water(K_PEBB_HIGH_WATER)
             .map_err(ImServerError::pebb_config_)?;
-        let pebb_ = Pebb::<ChannelEvent, Blackhole, CoreAlloc>::new_in(
+        let pebb_ = Pebb::<ChannelEvent<ServerBump>, Blackhole, CoreAlloc>::new_in(
             pebb_config_,
             Blackhole::new(),
             CoreAlloc,
@@ -178,6 +189,7 @@ impl ChannelActor {
             channel_id_,
             next_seq_: 0u64,
             ping_interval_,
+            bump_,
         })
     }
 
@@ -194,6 +206,7 @@ impl ChannelActor {
             channel_id_,
             mut next_seq_,
             ping_interval_,
+            bump_,
         } = self;
         let runtime_ = abs_art_facade::default_rt_();
         let mut recv_future_ = Box::pin(
@@ -212,6 +225,7 @@ impl ChannelActor {
                             &mut next_seq_,
                             room_id_,
                             channel_id_,
+                            &bump_,
                             command_,
                         )
                         .await;
@@ -246,6 +260,7 @@ async fn handle_command_async_(
     next_seq_: &mut u64,
     room_id_: u64,
     channel_id_: u64,
+    bump_: &ServerBump,
     command_: ChannelCommand,
 ) {
     match command_ {
@@ -268,6 +283,7 @@ async fn handle_command_async_(
                 post_,
                 sender_id_,
                 sender_,
+                bump_,
             )
             .await;
             let _ = reply_.send(result_);
@@ -294,18 +310,19 @@ async fn publish_post_async_(
     next_seq_: &mut u64,
     room_id_: u64,
     channel_id_: u64,
-    post_: ChannelPost,
+    post_: ChannelPost<ServerBump>,
     sender_id_: u64,
     sender_: String,
-) -> Result<ChatMessage, ImServerError> {
+    bump_: &ServerBump,
+) -> Result<ChatMessage<ServerBump>, ImServerError> {
     *next_seq_ = next_seq_.wrapping_add(1);
     let message_ = ChatMessage {
         seq: *next_seq_,
         room_id: room_id_,
         channel_id: channel_id_,
         sender_id: sender_id_,
-        sender: sender_,
-        text: post_.text,
+        sender: abs_str::String::from_str_in(&sender_, bump_.clone()),
+        text: abs_str::String::from_str_in(post_.text.as_str(), bump_.clone()),
         timestamp_ms: unix_ms_(),
     };
     write_event_async_(writer_, ChannelEvent::Message(message_.clone())).await?;
@@ -357,7 +374,7 @@ async fn advance_base_to_tail_async_(
 /// 把一条 `ChannelEvent` 写入 PEBB（等待写端可写后写入一个元素）。
 async fn write_event_async_(
     writer_: &mut ChannelWriter,
-    event_: ChannelEvent,
+    event_: ChannelEvent<ServerBump>,
 ) -> Result<(), ImServerError> {
     let demand_ = Demand::no_more_than(1usize);
     let mut segment_ = match writer_.write_async(&demand_).await.into_inner() {
@@ -385,8 +402,8 @@ async fn write_event_async_(
 }
 
 /// 从读段中取出至多一个事件（`move_items_to` 对广播页按克隆复制）。
-fn take_one_event_(segment_: &mut ChannelSegmRef<'_>) -> Option<ChannelEvent> {
-    let mut slot_ = [MaybeUninit::<ChannelEvent>::uninit()];
+fn take_one_event_(segment_: &mut ChannelSegmRef<'_>) -> Option<ChannelEvent<ServerBump>> {
+    let mut slot_ = [MaybeUninit::<ChannelEvent<ServerBump>>::uninit()];
     let moved_ = segment_.move_items_to(&mut slot_[..]);
     if moved_ == 0usize {
         return None;
@@ -399,7 +416,7 @@ fn take_one_event_(segment_: &mut ChannelSegmRef<'_>) -> Option<ChannelEvent> {
 
 /// 消费并析构读段中的所有元素，返回消费数量。
 fn discard_segment_(segment_: &mut ChannelSegmRef<'_>) -> usize {
-    let mut scratch_: [MaybeUninit<ChannelEvent>; K_PEBB_BATCH_ITEMS] =
+    let mut scratch_: [MaybeUninit<ChannelEvent<ServerBump>>; K_PEBB_BATCH_ITEMS] =
         core::array::from_fn(|_| MaybeUninit::uninit());
     let moved_ = segment_.move_items_to(&mut scratch_[..]);
     for slot_ in &mut scratch_[..moved_] {
@@ -423,7 +440,7 @@ fn discard_segment_(segment_: &mut ChannelSegmRef<'_>) -> usize {
 pub(crate) async fn next_event_async<K>(
     reader_: &mut ChannelReader,
     cancel_: K,
-) -> Result<Option<ChannelEvent>, ImServerError>
+) -> Result<Option<ChannelEvent<ServerBump>>, ImServerError>
 where
     K: TrCancellationToken,
 {

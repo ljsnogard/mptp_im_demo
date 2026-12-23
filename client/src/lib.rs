@@ -50,6 +50,9 @@ mod queue_;
 mod token_;
 mod worker_;
 
+/// 客户端协议 DTO 默认使用的 arena（`PluggableMptpClient` 的 B 类型）。
+pub type ClientBump = mptp_smux::DefaultBump;
+
 pub use connection_::{ChatConnection, ChatEvents, start};
 pub use error_::{SendError, StartError};
 pub use event_::ClientEvent;

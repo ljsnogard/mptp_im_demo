@@ -21,6 +21,7 @@ use im_protocol::{ChannelInfo, ChannelKind, K_DEFAULT_ROOM_NAME, RoomInfo, UserI
 use mpmc_chan::{DefaultConfig, MpmcBuf, Receiver, Sender};
 use turso::{Connection, Database, Value};
 
+use crate::ServerBump;
 use crate::{
     auth::{SessionCache, unix_ms_},
     config::{K_DB_COMMAND_CAP, K_SESSION_TTL_MS},
@@ -128,7 +129,7 @@ pub(crate) enum DbCommand {
         /// 会话过期时间（Unix 毫秒）。
         expires_at_ms_: u64,
         /// 回包。
-        reply_: Reply<UserInfo>,
+        reply_: Reply<UserInfo<ServerBump>>,
     },
 
     /// 按用户名查询登录凭据。
@@ -166,7 +167,7 @@ pub(crate) enum DbCommand {
         /// 创建者。
         owner_id_: u64,
         /// 回包。
-        reply_: Reply<RoomInfo>,
+        reply_: Reply<RoomInfo<ServerBump>>,
     },
 
     /// 加入房间。
@@ -176,7 +177,7 @@ pub(crate) enum DbCommand {
         /// 房间标识。
         room_id_: u64,
         /// 回包。
-        reply_: Reply<RoomInfo>,
+        reply_: Reply<RoomInfo<ServerBump>>,
     },
 
     /// 离开房间。
@@ -198,7 +199,7 @@ pub(crate) enum DbCommand {
         /// 频道种类。
         kind_: ChannelKind,
         /// 回包。
-        reply_: Reply<ChannelInfo>,
+        reply_: Reply<ChannelInfo<ServerBump>>,
     },
 }
 
@@ -230,7 +231,7 @@ impl DbHandle {
         password_hash_: String,
         token_hash_: String,
         expires_at_ms_: u64,
-    ) -> Result<UserInfo, DbError> {
+    ) -> Result<UserInfo<ServerBump>, DbError> {
         self.request_(|reply_| DbCommand::Register {
             username_,
             password_hash_,
@@ -277,7 +278,7 @@ impl DbHandle {
         &self,
         name_: String,
         owner_id_: u64,
-    ) -> Result<RoomInfo, DbError> {
+    ) -> Result<RoomInfo<ServerBump>, DbError> {
         self.request_(|reply_| DbCommand::CreateRoom {
             name_,
             owner_id_,
@@ -291,7 +292,7 @@ impl DbHandle {
         &self,
         user_id_: u64,
         room_id_: u64,
-    ) -> Result<RoomInfo, DbError> {
+    ) -> Result<RoomInfo<ServerBump>, DbError> {
         self.request_(|reply_| DbCommand::JoinRoom {
             user_id_,
             room_id_,
@@ -316,7 +317,7 @@ impl DbHandle {
         room_id_: u64,
         name_: String,
         kind_: ChannelKind,
-    ) -> Result<ChannelInfo, DbError> {
+    ) -> Result<ChannelInfo<ServerBump>, DbError> {
         self.request_(|reply_| DbCommand::CreateChannel {
             room_id_,
             name_,
@@ -355,6 +356,9 @@ struct DbActor {
 
     /// 会话缓存。
     sessions_: SessionHandle,
+
+    /// 数据库 actor 构造 DTO 回包时使用的 arena。
+    bump_: ServerBump,
 }
 
 impl DbActor {
@@ -459,7 +463,7 @@ impl DbActor {
         password_hash_: &str,
         token_hash_: &str,
         expires_at_ms_: u64,
-    ) -> Result<UserInfo, DbError> {
+    ) -> Result<UserInfo<ServerBump>, DbError> {
         if self.user_id_of_username_async_(username_).await?.is_some() {
             return Err(DbError::UsernameTaken);
         }
@@ -488,7 +492,7 @@ impl DbActor {
         }
         Ok(UserInfo {
             id: user_id_,
-            username: username_.to_string(),
+            username: abs_str::String::from_str_in(username_, self.bump_.clone()),
         })
     }
 
@@ -573,7 +577,7 @@ impl DbActor {
         &mut self,
         name_: &str,
         owner_id_: u64,
-    ) -> Result<RoomInfo, DbError> {
+    ) -> Result<RoomInfo<ServerBump>, DbError> {
         if self.room_id_of_name_async_(name_).await?.is_some() {
             return Err(DbError::RoomNameTaken);
         }
@@ -617,7 +621,7 @@ impl DbActor {
             ChannelKind::Voice,
         );
         directory_
-            .room_info_(room_id_, owner_id_)
+            .room_info_(room_id_, owner_id_, self.bump_.clone())
             .ok_or_else(|| DbError::Query("创建房间后目录中找不到该房间".to_string()))
     }
 
@@ -647,7 +651,7 @@ impl DbActor {
         &mut self,
         user_id_: u64,
         room_id_: u64,
-    ) -> Result<RoomInfo, DbError> {
+    ) -> Result<RoomInfo<ServerBump>, DbError> {
         let exists_ = {
             let directory_ = self.directory_.read().map_err(|_| DbError::Closed)?;
             directory_.has_room_(room_id_)
@@ -666,7 +670,7 @@ impl DbActor {
         let mut directory_ = self.directory_.write().map_err(|_| DbError::Closed)?;
         directory_.add_member_(room_id_, user_id_);
         directory_
-            .room_info_(room_id_, user_id_)
+            .room_info_(room_id_, user_id_, self.bump_.clone())
             .ok_or(DbError::RoomNotFound)
     }
 
@@ -697,7 +701,7 @@ impl DbActor {
         room_id_: u64,
         name_: &str,
         kind_: ChannelKind,
-    ) -> Result<ChannelInfo, DbError> {
+    ) -> Result<ChannelInfo<ServerBump>, DbError> {
         let (room_exists_, name_exists_) = {
             let directory_ = self.directory_.read().map_err(|_| DbError::Closed)?;
             (
@@ -717,7 +721,7 @@ impl DbActor {
         let mut directory_ = self.directory_.write().map_err(|_| DbError::Closed)?;
         directory_.insert_channel_(channel_id_, room_id_, name_.to_string(), kind_);
         directory_
-            .channel_(channel_id_)
+            .channel_(channel_id_, self.bump_.clone())
             .ok_or_else(|| DbError::Query("创建频道后目录中找不到该频道".to_string()))
     }
 }
@@ -742,7 +746,10 @@ fn read_string_(value_: Result<Value, turso::Error>, column_: usize) -> Result<S
 }
 
 /// 打开数据库、建表、在空库中预置默认房间，加载缓存并启动 actor。
-pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError> {
+pub(crate) async fn open_database_(
+    path_: &str,
+    bump_: ServerBump,
+) -> Result<DbInit, ImServerError> {
     let database_ = turso::Builder::new_local(path_)
         .build()
         .await
@@ -908,7 +915,7 @@ pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError>
     }
 
     // 空库预置默认房间（含一个文字频道与一个语音频道），方便首次启动直接演示。
-    if directory_.rooms_for_(0u64).is_empty() {
+    if directory_.rooms_for_(0u64, bump_.clone()).is_empty() {
         let now_ms_ = unix_ms_() as i64;
         connection_
             .execute(
@@ -945,6 +952,7 @@ pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError>
         commands_,
         directory_: directory_.clone(),
         sessions_: sessions_.clone(),
+        bump_,
     };
     let runtime_ = abs_art_facade::default_rt_();
     let scope_ = runtime_.local_scope();
@@ -991,7 +999,12 @@ mod tests_ {
         ));
         let path_ = dir_.to_string_lossy().to_string();
         {
-            let init_ = open_database_(&path_).await.expect("打开数据库");
+            let init_ = open_database_(
+                &path_,
+                crate::serving::types::request_bump_().expect("测试 bump 初始化"),
+            )
+            .await
+            .expect("打开数据库");
             let user_ = init_
                 .handle_
                 .register_(
@@ -1002,7 +1015,7 @@ mod tests_ {
                 )
                 .await
                 .expect("注册用户");
-            assert_eq!(user_.username, "alice");
+            assert_eq!(user_.username.as_str(), "alice");
             let room_ = init_
                 .handle_
                 .create_room_("rust".to_string(), user_.id)
@@ -1014,7 +1027,7 @@ mod tests_ {
                 .create_channel_(room_.id, "random".to_string(), ChannelKind::Text)
                 .await
                 .expect("创建频道");
-            assert_eq!(channel_.name, "random");
+            assert_eq!(channel_.name.as_str(), "random");
             assert!(
                 init_
                     .directory_
@@ -1023,19 +1036,27 @@ mod tests_ {
                     .is_member_(room_.id, user_.id)
             );
         }
-        let reopened_ = open_database_(&path_).await.expect("重新打开数据库");
+        let reopened_ = open_database_(
+            &path_,
+            crate::serving::types::request_bump_().expect("测试 bump 初始化"),
+        )
+        .await
+        .expect("重新打开数据库");
         let directory_ = reopened_.directory_.read().expect("读目录");
-        let rooms_ = directory_.rooms_for_(1u64);
+        let rooms_ = directory_.rooms_for_(
+            1u64,
+            crate::serving::types::request_bump_().expect("测试 bump 初始化"),
+        );
         let rust_ = rooms_
             .iter()
-            .find(|room_| room_.name == "rust")
+            .find(|room_| room_.name.as_str() == "rust")
             .expect("房间应被恢复");
         assert_eq!(rust_.channels.len(), 3usize);
         assert!(
             rust_
                 .channels
                 .iter()
-                .any(|c_| c_.kind == ChannelKind::Text && c_.name == "random")
+                .any(|c_| c_.kind == ChannelKind::Text && c_.name.as_str() == "random")
         );
         assert!(
             rust_

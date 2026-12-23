@@ -6,9 +6,9 @@
 //! 2. 调用者传不同 arena 时，分配是否确实进入那个 arena、且 DTO drop 后
 //!    `BumpListAlloc` 能回收这些块。
 //!
-//! 这些 DTO 是刻意独立于 `im_protocol` 当前 DTO 的对照实验：当前 DTO 使用
-//! `alloc::string::String` / 默认 `Vec`（`Alloc = Global`），不能通过类型参数换
-//! arena；换成 `abs_str::String<A>` / `Vec<T, A>` 后才能由调用者选择 arena。
+//! `ArenaRoom` / `ArenaChannel` 是独立的探针对照；同时本文件也覆盖已经迁移的
+//! `im_protocol` 生产 DTO（`RoomInfo<B>` 等）：它们使用 `abs_str::String<B>` /
+//! `Vec<T, B>`，调用者可传 `Global` 或 `BumpListAlloc`。
 //!
 //! # allocator spike
 //!
@@ -24,12 +24,16 @@ use std::alloc::Global;
 use abs_denco::{
     de::{DecodeMachineStatus, TrDecodeMachine, TrDecoder},
     en::{EncodeMachineStatus, TrEncodeMachine, TrEncoder},
-    message::{DecodeCtx, TrDecode, TrDecodeCtx},
-    type_id::TrHasTypeId as _,
+    message::{DecodeCtx, TrDecode, TrDecodeCtx, TrEncode},
+    type_id::TrHasTypeId,
 };
 use abs_str::String as AbsString;
 use bumplist_alloc::{BigPage, BumpListAlloc, MostFullFirst, PageSize, SegregatedFit};
 use denco_macro::{Decode, Encode, TrHasTypeId};
+use im_protocol::{
+    Ack, ChannelEvent, ChannelInfo, ChannelKind, ChannelList, ChannelPost, ChatMessage,
+    CreateChannel, CreateRoom, JoinRoom, RoomInfo, RoomList, SessionInfo, UserInfo,
+};
 use mp_denco::message::{MpDecoder, MpEncoder, MpFormatConfig};
 
 /// 父 DTO：自身字符串和子列表都使用同一个 allocator 参数 `A`。
@@ -100,6 +104,32 @@ where
             }
         }
     }
+}
+
+/// 用生产 DTO 构造一份房间数据；字段全部由 `alloc_` 分配。
+fn make_room_<B: Allocator + Clone>(alloc_: B) -> RoomInfo<B> {
+    let mut channels_ = Vec::new_in(alloc_.clone());
+    channels_.push(ChannelInfo {
+        id: 2u64,
+        room_id: 7u64,
+        name: AbsString::from_str_in("general", alloc_.clone()),
+        kind: ChannelKind::Text,
+    });
+    RoomInfo {
+        id: 7u64,
+        name: AbsString::from_str_in("rust", alloc_.clone()),
+        owner_id: 1u64,
+        joined: true,
+        channels: channels_,
+    }
+}
+
+/// 把任意 denco 可编码值按 MessagePack MapTag 编码成字节。
+fn encode_value_<T: TrEncode>(value: &T) -> Vec<u8> {
+    let config = MpFormatConfig::map_tag_default();
+    let generator = <T as TrEncode>::encoder_with_ctx(value, config.message);
+    let mut encoder = MpEncoder::new(generator, config);
+    encode_1byte_::<_, T>(&mut encoder)
 }
 
 /// 经 `TrDecode::decoder_with_ctx` 做 1 字节窗口解码。
@@ -290,4 +320,142 @@ fn legacy_alloc_string_is_global_only_() {
     fn assert_global_allocator<T: TrDecode<Alloc = Global>>() {}
     assert_global_allocator::<alloc::string::String>();
     assert_global_allocator::<alloc::vec::Vec<u8>>();
+}
+
+/// 生产协议 DTO 在 `B = BumpListAlloc` 下真实分配进 bump，且 wire 与类型指纹与
+/// `Global` 上的对照完全一致。
+/// Production protocol DTOs allocate into the supplied bump under `B = BumpListAlloc`,
+/// while wire bytes and type ids match the `Global` control.
+///
+/// - 手段：同一份房间数据分别用 `Global`、客户端 `BigPage<MostFullFirst>` 与服务端
+///   `BigPage<SegregatedFit>` 构造并编码；比较 wire 字节与 `TrHasTypeId` 指纹；再用
+///   `DecodeCtx::value` 解码到服务端 bump，检查字段与统计，drop 后复查回收。
+/// - 判断：三种 B 的编码字节一致、指纹一致；解码字段正确、allocations/live_bytes
+///   增长；drop 后 live_bytes 回基线且 deallocations 增长。
+///
+/// - Means: build and encode the same room under `Global`, the client
+///   `BigPage<MostFullFirst>` bump and the server `BigPage<SegregatedFit>` bump; compare
+///   wire bytes and `TrHasTypeId` fingerprints; decode into the server bump and inspect
+///   fields and stats, then drop and inspect reclamation.
+/// - Verdict: bytes and fingerprints agree across B; decoded fields match; stats grow on
+///   decode and drop returns `live_bytes` to baseline while `deallocations` grows.
+#[test]
+fn protocol_dto_allocates_in_bump_and_matches_global_wire_() {
+    let config = MpFormatConfig::map_tag_default();
+    let client_bump = BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, PageSize::P2K)
+        .expect("PageSize::P2K 应在当前平台受支持");
+    let server_bump = new_spike_bump_();
+
+    let global_bytes = {
+        let room_ = make_room_(Global);
+        encode_value_(&room_)
+    };
+    let client_bytes = {
+        let room_ = make_room_(client_bump.clone());
+        encode_value_(&room_)
+    };
+    let server_bytes = {
+        let room_ = make_room_(server_bump.clone());
+        encode_value_(&room_)
+    };
+    assert_eq!(global_bytes, client_bytes, "客户端 bump 不应改变 wire");
+    assert_eq!(global_bytes, server_bytes, "服务端 bump 不应改变 wire");
+
+    macro_rules! assert_same_type_id {
+        ($ty:ident) => {
+            assert_eq!(
+                <$ty<Global> as TrHasTypeId>::TYPE_ID_128,
+                <$ty<ClientSpikeBump> as TrHasTypeId>::TYPE_ID_128,
+                concat!(stringify!($ty), " 的类型指纹不应依赖客户端 allocator"),
+            );
+            assert_eq!(
+                <$ty<Global> as TrHasTypeId>::TYPE_ID_128,
+                <$ty<SpikeBump> as TrHasTypeId>::TYPE_ID_128,
+                concat!(stringify!($ty), " 的类型指纹不应依赖服务端 allocator"),
+            );
+        };
+    }
+    assert_same_type_id!(UserInfo);
+    assert_same_type_id!(SessionInfo);
+    assert_same_type_id!(ChannelInfo);
+    assert_same_type_id!(RoomInfo);
+    assert_same_type_id!(RoomList);
+    assert_same_type_id!(ChannelList);
+    assert_same_type_id!(CreateRoom);
+    assert_same_type_id!(JoinRoom);
+    assert_same_type_id!(CreateChannel);
+    assert_same_type_id!(Ack);
+    assert_same_type_id!(ChannelPost);
+    assert_same_type_id!(ChatMessage);
+    assert_same_type_id!(ChannelEvent);
+
+    let before = server_bump.stats();
+    assert_eq!(before.live_bytes, 0usize, "编码值已 drop，arena 应回到基线");
+    let ctx = DecodeCtx::value(config.message, server_bump.clone());
+    let decoded: RoomInfo<SpikeBump> = decode_mp_trait_(&global_bytes, config, ctx);
+    let after = server_bump.stats();
+    assert_eq!(decoded.id, 7u64);
+    assert_eq!(decoded.name.as_str(), "rust");
+    assert_eq!(decoded.channels.len(), 1usize);
+    assert_eq!(decoded.channels[0].name.as_str(), "general");
+    assert_eq!(decoded.channels[0].kind, ChannelKind::Text);
+    assert!(after.allocations > before.allocations);
+    assert!(after.live_bytes > before.live_bytes);
+    drop(decoded);
+    let dropped = server_bump.stats();
+    assert_eq!(
+        dropped.live_bytes, before.live_bytes,
+        "协议 DTO drop 后块必须归还传入 arena"
+    );
+    assert!(dropped.deallocations > after.deallocations);
+
+    let before_client = client_bump.stats();
+    let ctx = DecodeCtx::value(config.message, client_bump.clone());
+    let decoded: RoomInfo<ClientSpikeBump> = decode_mp_trait_(&global_bytes, config, ctx);
+    assert_eq!(decoded.name.as_str(), "rust");
+    assert!(client_bump.stats().live_bytes > before_client.live_bytes);
+    drop(decoded);
+    assert_eq!(
+        client_bump.stats().live_bytes,
+        before_client.live_bytes,
+        "客户端 arena 也应回收协议 DTO 的块"
+    );
+}
+
+/// 协议端生成的 `AuthSvcMeta<B>` 对客户端 / 服务端两种 B 给出相同的方法级类型头。
+/// The generated `AuthSvcMeta<B>` yields identical method-level type headers for the
+/// client and server bump strategies.
+///
+/// - 手段：分别用 `ClientSpikeBump`（`BigPage<MostFullFirst>`）与 `SpikeBump`
+///   （`BigPage<SegregatedFit>`）读取 `AUTH_SVC_REGISTER_INFO` 的请求 / 响应 body
+///   类型 ID；并读取 service 级方法表。
+/// - 判断：两个 B 的请求 / 响应类型 ID 相同，且方法表包含 `register` / `login`。
+///
+/// - Means: read the request/response body type ids of `AUTH_SVC_REGISTER_INFO` for both
+///   `ClientSpikeBump` (`BigPage<MostFullFirst>`) and `SpikeBump` (`BigPage<SegregatedFit>`),
+///   and inspect the service method table.
+/// - Verdict: both B values produce equal type ids and the method table contains
+///   `register` and `login`.
+#[test]
+fn auth_service_meta_is_generic_over_b() {
+    let client_info = im_protocol::AuthSvcMeta::<ClientSpikeBump>::AUTH_SVC_REGISTER_INFO;
+    let server_info = im_protocol::AuthSvcMeta::<SpikeBump>::AUTH_SVC_REGISTER_INFO;
+    assert_eq!(client_info.request_body(), server_info.request_body());
+    assert_eq!(client_info.response_body(), server_info.response_body());
+    assert_eq!(
+        im_protocol::AuthSvcMeta::<ClientSpikeBump>::AUTH_SVC_INFO
+            .methods()
+            .len(),
+        2usize
+    );
+    assert!(
+        im_protocol::AuthSvcMeta::<SpikeBump>::AUTH_SVC_INFO
+            .method("register")
+            .is_some()
+    );
+    assert!(
+        im_protocol::AuthSvcMeta::<SpikeBump>::AUTH_SVC_INFO
+            .method("login")
+            .is_some()
+    );
 }

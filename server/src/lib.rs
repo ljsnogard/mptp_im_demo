@@ -38,6 +38,9 @@ mod error;
 mod serving;
 mod state;
 
+/// 服务端协议 DTO 默认使用的 arena（与 `MptpContext` 的 B 同型）。
+pub(crate) type ServerBump = mptp_serving::DefaultBump;
+
 pub use config::ServerConfig;
 pub use error::ImServerError;
 pub use serving::run_main;

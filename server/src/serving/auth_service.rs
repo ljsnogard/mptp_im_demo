@@ -9,14 +9,18 @@
 //! The protocol trait defines `CALL /im/v1/auth`. This module implements it with
 //! `#[rpc(impl_of(AuthSvc))]`; Argon2id hashing runs on the runtime's blocking pool.
 
+use core::alloc::AllocatorClone;
+
 use abs_cancel::{TrCancellationToken, TrMayCancel};
 use abs_mptp::spec::Status;
 use im_protocol::{
     AuthService, AuthSvc, SessionInfo, UserInfo, validate_password, validate_username,
 };
+use mptp_serving::x_deps::bumplist_alloc::TrBumpListAlloc;
 use rpc_core_v1::messaging::{RpcError, RpcResult};
 use rpc_svc_macro::rpc;
 
+use super::dto;
 use crate::auth::{
     generate_token_, hash_password_, hash_token_, spawn_blocking_, unix_ms_, verify_password_,
 };
@@ -25,16 +29,19 @@ use crate::{
     state::AppState,
 };
 
-/// 认证 Call 服务实现。
-pub(crate) struct AuthServiceImpl {
+/// 认证 Call 服务实现：`B` 是服务端请求 arena 类型。
+pub(crate) struct AuthServiceImpl<B: TrBumpListAlloc + AllocatorClone> {
     /// 共享状态。
     state_: AppState,
+
+    /// 构造响应 DTO 时使用的 arena 句柄。
+    bump_: B,
 }
 
-impl AuthServiceImpl {
-    /// 用共享状态构造服务实现。
-    pub(crate) fn new_(state_: AppState) -> Self {
-        AuthServiceImpl { state_ }
+impl<B: TrBumpListAlloc + AllocatorClone> AuthServiceImpl<B> {
+    /// 用共享状态与 arena 构造服务实现。
+    pub(crate) fn new_(state_: AppState, bump_: B) -> Self {
+        AuthServiceImpl { state_, bump_ }
     }
 }
 
@@ -65,13 +72,15 @@ fn db_error_(err_: DbError) -> RpcError {
     pub(crate),
     new(pub(crate))
 )]
-async fn register_future_<'f, K>(
+async fn register_future_<'f, B, K>(
     state_: &'f AppState,
     username_: String,
     password_: String,
+    bump_: B,
     cancel_: K,
-) -> RpcResult<SessionInfo>
+) -> RpcResult<SessionInfo<B>>
 where
+    B: TrBumpListAlloc + AllocatorClone + 'f,
     K: TrCancellationToken,
 {
     let _ = cancel_;
@@ -106,8 +115,9 @@ where
         )
         .await
         .map_err(db_error_)?;
+    let user_ = dto::user_info_in_(&user_, bump_.clone());
     Ok(SessionInfo {
-        token: token_,
+        token: abs_str::String::from_str_in(&token_, bump_),
         user: user_,
     })
 }
@@ -115,13 +125,15 @@ where
 /// `login` 的异步实现。
 #[allow(clippy::needless_lifetimes)]
 #[::rpc_core_v1::x_deps::gen_mcf2::gen_may_cancel_future(LoginFuture, pub(crate), new(pub(crate)))]
-async fn login_future_<'f, K>(
+async fn login_future_<'f, B, K>(
     state_: &'f AppState,
     username_: String,
     password_: String,
+    bump_: B,
     cancel_: K,
-) -> RpcResult<SessionInfo>
+) -> RpcResult<SessionInfo<B>>
 where
+    B: TrBumpListAlloc + AllocatorClone + 'f,
     K: TrCancellationToken,
 {
     let _ = cancel_;
@@ -155,29 +167,29 @@ where
         .await
         .map_err(db_error_)?;
     Ok(SessionInfo {
-        token: token_,
+        token: abs_str::String::from_str_in(&token_, bump_.clone()),
         user: UserInfo {
             id: record_.user_id_,
-            username: record_.username_,
+            username: abs_str::String::from_str_in(&record_.username_, bump_),
         },
     })
 }
 
 #[rpc(impl_of(AuthSvc))]
-impl AuthService for AuthServiceImpl {
+impl<B: TrBumpListAlloc + AllocatorClone> AuthService<B> for AuthServiceImpl<B> {
     fn register(
         &self,
         username: String,
         password: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo>> {
-        RegisterFutureAsync::new(&self.state_, username, password)
+    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo<B>>> {
+        RegisterFutureAsync::new(&self.state_, username, password, self.bump_.clone())
     }
 
     fn login(
         &self,
         username: String,
         password: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo>> {
-        LoginFutureAsync::new(&self.state_, username, password)
+    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<SessionInfo<B>>> {
+        LoginFutureAsync::new(&self.state_, username, password, self.bump_.clone())
     }
 }

@@ -13,26 +13,31 @@
 //!
 //! # `rooms`: room and channel resource controller
 
+use core::alloc::AllocatorClone;
+
 use im_protocol::{
     ChannelInfo, ChannelList, CreateChannel, CreateRoom, JoinRoom, K_MAX_CHANNEL_NAME_BYTES,
     K_MAX_ROOM_NAME_BYTES, RoomInfo, RoomList, validate_space_name,
 };
-use mptp_serving::AuthIdentity;
+use mptp_serving::{AuthIdentity, x_deps::bumplist_alloc::TrBumpListAlloc};
 use rpc_svc_macro::rpc;
 
-use super::{ApiError, TypeCheckMiddleware_};
+use super::{ApiError, TypeCheckMiddleware_, dto};
 use crate::{auth::user_id_from_identity_, state::AppState};
 
-/// 房间与频道 controller。
-pub(crate) struct RoomsController {
+/// 房间与频道 controller：`B` 是服务端请求 arena 类型。
+pub(crate) struct RoomsController<B: TrBumpListAlloc + AllocatorClone> {
     /// 共享状态。
     state_: AppState,
+
+    /// 构造响应 DTO 时使用的 arena 句柄。
+    bump_: B,
 }
 
-impl RoomsController {
-    /// 用共享状态构造 controller。
-    pub(crate) fn new_(state_: AppState) -> Self {
-        RoomsController { state_ }
+impl<B: TrBumpListAlloc + AllocatorClone> RoomsController<B> {
+    /// 用共享状态与 arena 构造 controller。
+    pub(crate) fn new_(state_: AppState, bump_: B) -> Self {
+        RoomsController { state_, bump_ }
     }
 
     /// 从认证身份解析用户标识。
@@ -43,13 +48,13 @@ impl RoomsController {
 }
 
 #[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
-impl RoomsController {
+impl<B: TrBumpListAlloc + AllocatorClone> RoomsController<B> {
     /// `View im/v1/rooms`：列出全部房间及其频道。
     #[rpc(view = ".")]
     async fn list_rooms(
         &self,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<RoomList, ApiError> {
+    ) -> Result<RoomList<B>, ApiError> {
         let user_id_ = self.caller_id_(&caller)?;
         let directory_ = self
             .state_
@@ -57,7 +62,7 @@ impl RoomsController {
             .read()
             .unwrap_or_else(|poisoned_| poisoned_.into_inner());
         Ok(RoomList {
-            rooms: directory_.rooms_for_(user_id_),
+            rooms: directory_.rooms_for_(user_id_, self.bump_.clone()),
         })
     }
 
@@ -65,18 +70,20 @@ impl RoomsController {
     #[rpc(post = ".")]
     async fn create_room(
         &self,
-        #[rpc(from = "body")] body: CreateRoom,
+        #[rpc(from = "body")] body: CreateRoom<B>,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<RoomInfo, ApiError> {
+    ) -> Result<RoomInfo<B>, ApiError> {
         let user_id_ = self.caller_id_(&caller)?;
-        let name_ = body.name.trim().to_string();
+        let name_ = body.name.as_str().trim().to_string();
         validate_space_name(&name_, K_MAX_ROOM_NAME_BYTES)
             .map_err(|message_| ApiError::BadRequest(message_.to_string()))?;
-        self.state_
+        let room_ = self
+            .state_
             .db_
             .create_room_(name_, user_id_)
             .await
-            .map_err(ApiError::from)
+            .map_err(ApiError::from)?;
+        Ok(dto::room_info_in_(&room_, self.bump_.clone()))
     }
 
     /// `View im/v1/rooms/{room_id}`：读取一个房间的摘要。
@@ -85,7 +92,7 @@ impl RoomsController {
         &self,
         room_id: u64,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<RoomInfo, ApiError> {
+    ) -> Result<RoomInfo<B>, ApiError> {
         let user_id_ = self.caller_id_(&caller)?;
         let directory_ = self
             .state_
@@ -93,7 +100,7 @@ impl RoomsController {
             .read()
             .unwrap_or_else(|poisoned_| poisoned_.into_inner());
         directory_
-            .room_info_(room_id, user_id_)
+            .room_info_(room_id, user_id_, self.bump_.clone())
             .ok_or_else(|| ApiError::NotFound(format!("未知房间：{room_id}")))
     }
 
@@ -101,15 +108,17 @@ impl RoomsController {
     #[rpc(post = "join")]
     async fn join_room(
         &self,
-        #[rpc(from = "body")] body: JoinRoom,
+        #[rpc(from = "body")] body: JoinRoom<B>,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<RoomInfo, ApiError> {
+    ) -> Result<RoomInfo<B>, ApiError> {
         let user_id_ = self.caller_id_(&caller)?;
-        self.state_
+        let room_ = self
+            .state_
             .db_
             .join_room_(user_id_, body.room_id)
             .await
-            .map_err(ApiError::from)
+            .map_err(ApiError::from)?;
+        Ok(dto::room_info_in_(&room_, self.bump_.clone()))
     }
 
     /// `Drop im/v1/rooms/{room_id}/members/me`：离开房间。
@@ -133,7 +142,7 @@ impl RoomsController {
         &self,
         room_id: u64,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<ChannelList, ApiError> {
+    ) -> Result<ChannelList<B>, ApiError> {
         let _user_id_ = self.caller_id_(&caller)?;
         let directory_ = self
             .state_
@@ -144,7 +153,7 @@ impl RoomsController {
             return Err(ApiError::NotFound(format!("未知房间：{room_id}")));
         }
         Ok(ChannelList {
-            channels: directory_.channels_for_(room_id),
+            channels: directory_.channels_for_(room_id, self.bump_.clone()),
         })
     }
 
@@ -153,9 +162,9 @@ impl RoomsController {
     async fn create_channel(
         &self,
         room_id: u64,
-        #[rpc(from = "body")] body: CreateChannel,
+        #[rpc(from = "body")] body: CreateChannel<B>,
         #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<ChannelInfo, ApiError> {
+    ) -> Result<ChannelInfo<B>, ApiError> {
         let user_id_ = self.caller_id_(&caller)?;
         let (room_exists_, is_member_) = {
             let directory_ = self
@@ -174,13 +183,15 @@ impl RoomsController {
         if !is_member_ {
             return Err(ApiError::Forbidden("尚未加入该房间".to_string()));
         }
-        let name_ = body.name.trim().to_string();
+        let name_ = body.name.as_str().trim().to_string();
         validate_space_name(&name_, K_MAX_CHANNEL_NAME_BYTES)
             .map_err(|message_| ApiError::BadRequest(message_.to_string()))?;
-        self.state_
+        let channel_ = self
+            .state_
             .db_
             .create_channel_(room_id, name_, body.kind)
             .await
-            .map_err(ApiError::from)
+            .map_err(ApiError::from)?;
+        Ok(dto::channel_info_in_(&channel_, self.bump_.clone()))
     }
 }

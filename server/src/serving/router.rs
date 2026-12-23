@@ -34,13 +34,13 @@ use crate::serving::handlers::{
     channel_messages_endpoint_info_,
 };
 use crate::{
+    ServerBump,
     auth::{hash_token_, identity_for_user_, unix_ms_},
     error::ImServerError,
 };
 use crate::{
     serving::{
-        AccountController, AuthServiceImpl, FallbackHandler_, RoomsController,
-        types::{ServerCfg, request_bump_},
+        AccountController, AuthServiceImpl, FallbackHandler_, RoomsController, types::ServerCfg,
     },
     state::AppState,
 };
@@ -58,8 +58,8 @@ use crate::{
 pub(crate) fn build_router_(
     app_services_: Arc<AppServices<DefaultBump>, DefaultBump>,
     state_: AppState,
+    bump_: ServerBump,
 ) -> Result<RadixRouter<ServerCfg>, ImServerError> {
-    let bump_ = request_bump_()?;
     let connection_services_ = AppServices::new_connection_in(&app_services_, bump_.clone());
     let root_: Arc<dyn TrEndpointHandlerBumpExt<ServerCfg>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump_.clone());
@@ -67,7 +67,10 @@ pub(crate) fn build_router_(
     let router_ = router_.with_error_hook(|err_| eprintln!("[im_server] 请求处理错误：{err_}"));
 
     // 1. 公开认证服务：必须在组默认元数据之前绑定。
-    let auth_service_ = Shared::new(AuthServiceImpl::new_(state_.clone()), CoreAlloc);
+    let auth_service_ = Shared::new(
+        AuthServiceImpl::<ServerBump>::new_(state_.clone(), bump_.clone()),
+        CoreAlloc,
+    );
     let router_ =
         crate::serving::auth_service::__rpc_impl_of_AuthServiceImpl_via_AuthSvc::install_into(
             router_,
@@ -97,17 +100,23 @@ pub(crate) fn build_router_(
     let router_ = router_.use_middleware(AuthMiddleware::new(verifier_));
 
     // 3. 受保护的账号与房间/频道 controller。
-    let account_controller_ = Shared::new(AccountController::new_(state_.clone()), CoreAlloc);
+    let account_controller_ = Shared::new(
+        AccountController::<ServerBump>::new_(state_.clone(), bump_.clone()),
+        CoreAlloc,
+    );
     let router_ = crate::serving::account::__rpc_controller_AccountController::install_into(
         router_,
         account_controller_,
     )
     .map_err(|err_| ImServerError::router_build_(format!("安装账号 controller 失败：{err_:?}")))?;
-    let rooms_controller_ = Shared::new(RoomsController::new_(state_.clone()), CoreAlloc);
-    let router_ = <RoomsController as mptp_serving::TrController<ServerCfg>>::install_into(
-        router_,
-        rooms_controller_,
-    )
+    let rooms_controller_ = Shared::new(
+        RoomsController::<ServerBump>::new_(state_.clone(), bump_.clone()),
+        CoreAlloc,
+    );
+    let router_ = <RoomsController<ServerBump> as mptp_serving::TrController<
+        ServerCfg,
+        ServerBump,
+    >>::install_into(router_, rooms_controller_)
     .map_err(|err_| ImServerError::router_build_(format!("安装房间 controller 失败：{err_:?}")))?;
 
     // 4. 按频道的 Pull / Push 端点。
@@ -118,7 +127,7 @@ pub(crate) fn build_router_(
                 MethodSet::PULL,
                 Arc::new_in(ChannelEventsHandler_, bump_.clone()),
             )
-            .with_metadata(channel_events_info())
+            .with_metadata(channel_events_info::<ServerBump>())
             .with_metadata(channel_events_endpoint_info_()),
         )
         .map_err(|err_| {
@@ -131,7 +140,7 @@ pub(crate) fn build_router_(
                 MethodSet::PUSH,
                 Arc::new_in(PushMessagesHandler_, bump_.clone()),
             )
-            .with_metadata(channel_messages_info())
+            .with_metadata(channel_messages_info::<ServerBump>())
             .with_metadata(channel_messages_endpoint_info_()),
         )
         .map_err(|err_| {

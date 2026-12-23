@@ -107,15 +107,15 @@ where
     let local_addr_ = listener_
         .local_addr()
         .map_err(|source_| ImServerError::bind_("已绑定的监听地址", source_))?;
-    let db_init_ = open_database_(config_.db_path()).await?;
+    let bump_ = request_bump_()?;
+    let db_init_ = open_database_(config_.db_path(), bump_.clone()).await?;
     let state_ = AppState {
         directory_: db_init_.directory_,
         sessions_: db_init_.sessions_,
         db_: db_init_.handle_,
-        channels_: ChannelHub::new_(K_PING_INTERVAL),
+        channels_: ChannelHub::new_(K_PING_INTERVAL, bump_.clone()),
     };
 
-    let bump_ = request_bump_()?;
     let mut app_ = AppServices::new_in(bump_.clone());
     app_.insert(state_);
     let app_services_ = Arc::new_in(app_, bump_);
@@ -207,8 +207,9 @@ async fn serve_connection_(
         .get::<AppState>()
         .cloned()
         .ok_or_else(|| ImServerError::router_build_("应用作用域缺少 AppState"))?;
-    let router_ = build_router_(app_services_, state_)?;
-    let servlet_ = Arc::new(MptpServlet::new(router_));
+    let bump_ = request_bump_()?;
+    let router_ = build_router_(app_services_, state_, bump_.clone())?;
+    let servlet_ = Arc::new(MptpServlet::new_with(router_, bump_));
     let mut listener_ = servlet_
         .listen_async(&mut binding_, K_LISTEN_RESERVE)
         .await
@@ -248,6 +249,9 @@ mod tests_ {
 
     use super::*;
 
+    /// 客户端 DTO 的 arena 类型（与 `im_client::ClientBump` 同型）。
+    type ClientBump = mptp_smux::DefaultBump;
+
     /// 等待客户端下一条指定事件，超时或断开时 panic。
     async fn recv_event_(receiver_: &EventReceiver) -> ClientEvent {
         let runtime_ = default_rt_();
@@ -263,7 +267,7 @@ mod tests_ {
     }
 
     /// 等待认证成功事件。
-    async fn wait_authenticated_(receiver_: &EventReceiver) -> UserInfo {
+    async fn wait_authenticated_(receiver_: &EventReceiver) -> UserInfo<ClientBump> {
         loop {
             match recv_event_(receiver_).await {
                 ClientEvent::Authenticated(user_) => return user_,
@@ -275,7 +279,7 @@ mod tests_ {
     }
 
     /// 等待房间列表刷新事件。
-    async fn wait_rooms_(receiver_: &EventReceiver) -> Vec<RoomInfo> {
+    async fn wait_rooms_(receiver_: &EventReceiver) -> Vec<RoomInfo<ClientBump>> {
         loop {
             match recv_event_(receiver_).await {
                 ClientEvent::RoomsUpdated(rooms_) => return rooms_,
@@ -289,8 +293,8 @@ mod tests_ {
     /// 等待满足条件的房间列表刷新事件。
     async fn wait_rooms_matching_(
         receiver_: &EventReceiver,
-        predicate_: impl Fn(&[RoomInfo]) -> bool,
-    ) -> Vec<RoomInfo> {
+        predicate_: impl Fn(&[RoomInfo<ClientBump>]) -> bool,
+    ) -> Vec<RoomInfo<ClientBump>> {
         loop {
             match recv_event_(receiver_).await {
                 ClientEvent::RoomsUpdated(rooms_) if predicate_(&rooms_) => return rooms_,
@@ -321,10 +325,12 @@ mod tests_ {
     async fn wait_message_text_(
         receiver_: &EventReceiver,
         expected_: &str,
-    ) -> im_protocol::ChatMessage {
+    ) -> im_protocol::ChatMessage<ClientBump> {
         loop {
             match recv_event_(receiver_).await {
-                ClientEvent::Message(message_) if message_.text == expected_ => return message_,
+                ClientEvent::Message(message_) if message_.text.as_str() == expected_ => {
+                    return message_;
+                }
                 ClientEvent::Message(_) => {}
                 ClientEvent::Error(detail_) => panic!("等待消息时出错：{detail_}"),
                 ClientEvent::Disconnected => panic!("等待消息前连接断开"),
@@ -394,12 +400,12 @@ mod tests_ {
         let rooms_ = wait_rooms_matching_(&rx_, |rooms_| {
             rooms_
                 .iter()
-                .any(|room_| room_.name == "rust" && room_.joined)
+                .any(|room_| room_.name.as_str() == "rust" && room_.joined)
         })
         .await;
         let rust_ = rooms_
             .iter()
-            .find(|room_| room_.name == "rust")
+            .find(|room_| room_.name.as_str() == "rust")
             .cloned()
             .expect("应创建出 rust 房间");
         assert!(rust_.channels.iter().any(|c_| c_.kind == ChannelKind::Text));
@@ -423,13 +429,18 @@ mod tests_ {
             rooms_
                 .iter()
                 .find(|room_| room_.id == rust_.id)
-                .is_some_and(|room_| room_.channels.iter().any(|c_| c_.name == "random"))
+                .is_some_and(|room_| room_.channels.iter().any(|c_| c_.name.as_str() == "random"))
         })
         .await;
         let random_ = rooms_
             .iter()
             .find(|room_| room_.id == rust_.id)
-            .and_then(|room_| room_.channels.iter().find(|c_| c_.name == "random"))
+            .and_then(|room_| {
+                room_
+                    .channels
+                    .iter()
+                    .find(|c_| c_.name.as_str() == "random")
+            })
             .cloned()
             .expect("应创建出 random 频道");
 
@@ -519,11 +530,11 @@ mod tests_ {
             .register("alice", "password123")
             .expect("提交注册");
         let alice_user_ = wait_authenticated_(&alice_rx_).await;
-        assert_eq!(alice_user_.username, "alice");
+        assert_eq!(alice_user_.username.as_str(), "alice");
         let rooms_ = wait_rooms_(&alice_rx_).await;
         let general_ = rooms_
             .iter()
-            .find(|room_| room_.name == "general")
+            .find(|room_| room_.name.as_str() == "general")
             .expect("应有预置房间 general");
         assert!(!general_.joined);
         alice_conn_.join_room(general_.id).expect("提交加入房间");
@@ -554,7 +565,7 @@ mod tests_ {
             .expect("提交消息");
         let alice_message_ = wait_message_text_(&alice_rx_, "hello from alice").await;
         assert_eq!(alice_message_.seq, 1u64);
-        assert_eq!(alice_message_.sender, "alice");
+        assert_eq!(alice_message_.sender.as_str(), "alice");
         assert_eq!(alice_message_.sender_id, alice_user_.id);
         assert_eq!(alice_message_.room_id, general_.id);
         assert_eq!(alice_message_.channel_id, text_channel_.id);
@@ -566,7 +577,7 @@ mod tests_ {
         assert_eq!(recv_event_(&bob_rx_).await, ClientEvent::Connected);
         bob_conn_.register("bob", "password123").expect("提交注册");
         let bob_user_ = wait_authenticated_(&bob_rx_).await;
-        assert_eq!(bob_user_.username, "bob");
+        assert_eq!(bob_user_.username.as_str(), "bob");
         let _ = wait_rooms_(&bob_rx_).await;
         bob_conn_.join_room(general_.id).expect("bob 加入房间");
         let _ = wait_rooms_(&bob_rx_).await;
@@ -578,11 +589,11 @@ mod tests_ {
             .send_message("hello from bob")
             .expect("bob 发送消息");
         let bob_message_ = wait_message_text_(&bob_rx_, "hello from bob").await;
-        assert_eq!(bob_message_.sender, "bob");
+        assert_eq!(bob_message_.sender.as_str(), "bob");
         assert_eq!(bob_message_.sender_id, bob_user_.id);
         let alice_sees_ = wait_message_text_(&alice_rx_, "hello from bob").await;
         assert_eq!(alice_sees_.seq, bob_message_.seq);
-        assert_eq!(alice_sees_.sender, "bob");
+        assert_eq!(alice_sees_.sender.as_str(), "bob");
 
         // alice 注销后受保护操作应返回认证错误。
         alice_conn_.logout().expect("提交注销");

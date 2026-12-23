@@ -33,7 +33,7 @@ use rpc_core_v1::{
 };
 
 use crate::{
-    auth::user_id_from_identity_, channel::next_event_async, serving::types::ServerCfg,
+    ServerBump, auth::user_id_from_identity_, channel::next_event_async, serving::types::ServerCfg,
     state::AppState,
 };
 
@@ -151,7 +151,7 @@ impl TrEndpointHandler<ServerCfg> for ChannelEventsHandler_ {
                 })?;
             let mut reader_ = subscription_.into_reader();
             let cancel_ = ctx_.cancel().child_token();
-            let info_ = channel_events_info();
+            let info_ = channel_events_info::<ServerBump>();
             let mut stream_ =
                 typed_response(ctx_.session_mut(), Status::Ok, AccessMethod::Pull, &info_)
                     .suffix_stream_async()
@@ -231,11 +231,13 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
             };
 
             let cancel_ = ctx_.cancel().child_token();
+            let decode_alloc_ = ctx_.bump_clone();
             // 读请求 suffix 的作用域独立成块：块结束后 `RequestSuffixRead` 对会话的借用
             // 释放，随后才能写回复。
             let outcome_ = {
                 let view_ = ctx_.req_suffix_async().await?;
-                let mut flux_ = TypedJustFlux::<_, ChannelPost>::new(view_);
+                let mut flux_ =
+                    TypedJustFlux::<_, ChannelPost<ServerBump>>::new_in(view_, decode_alloc_);
                 let mut items_ = flux_.pull_async().await;
                 let mut outcome_ = PushOutcome_::Done;
                 loop {
@@ -246,7 +248,7 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
                     {
                         Ok(just_) => {
                             let post_ = just_.take();
-                            if validate_message_text(&post_.text).is_err() {
+                            if validate_message_text(post_.text.as_str()).is_err() {
                                 outcome_ = PushOutcome_::BadRequest;
                                 break;
                             }
