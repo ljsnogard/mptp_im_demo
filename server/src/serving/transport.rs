@@ -84,10 +84,17 @@ pub fn run_main() -> Result<(), ImServerError> {
 /// 在一个已经就绪的 tokio 运行时上下文内运行服务端，直到进程被终止。
 async fn serve_until_terminated_(config_: ServerConfig) -> Result<(), ImServerError> {
     // `default_rt_()` 要求调用点处于所选 tokio 运行时上下文内；`run_main` 的
-    // `block_on` 已保证这一点。`local_scope()` 交出本线程的 LocalSet 作用域。
+    // `block_on` 已保证这一点。`local_scope()` 交出本线程的 LocalSet 作用域；
+    // 连接任务通过 `spawn_local` 投递到该作用域，必须由 `run_until` 驱动，
+    // 否则 accept 循环虽能接受连接，连接任务却不会运行。
     let art_rt_ = default_rt_();
     let scope_ = art_rt_.local_scope();
-    serve_async_(&scope_, config_, core::future::pending::<()>()).await
+    let server_scope_ = scope_.clone();
+    scope_
+        .run_until(async move {
+            serve_async_(&server_scope_, config_, core::future::pending::<()>()).await
+        })
+        .await
 }
 
 /// 绑定监听地址并在本地作用域上服务，直到 `shutdown_` 完成。
@@ -266,7 +273,20 @@ mod tests_ {
     use core::time::Duration;
 
     use im_client::{ClientEvent, start};
-    use im_protocol::ChatMessage;
+    use im_protocol::{ChatMessage, CreateRoom};
+    use mptp_smux::client::MptpClient;
+    use rpc_core_v1::{
+        client::{MptpPlugins, PluggableMptpClient, call_endpoint_no_body_async},
+        messaging::RpcError,
+        x_deps::{
+            abs_art_facade,
+            abs_cancel::{NonCancellableToken, TrMayCancel},
+            abs_mm::CoreAlloc,
+            abs_mptp::spec::Status,
+            abs_mptp::spec::access_method::AccessMethod,
+            mm_ptr::Shared,
+        },
+    };
     use tokio::net::TcpStream;
     use tokio::sync::oneshot;
     use tokio::time::timeout;
@@ -289,6 +309,50 @@ mod tests_ {
                 ClientEvent::Connected => {}
             }
         }
+    }
+
+    /// 测试客户端使用的 smux 连接配置。
+    type TestClientConnCfg = DefaultConnCfg<
+        BuffWrite<tokio::net::tcp::OwnedWriteHalf>,
+        BuffRead<tokio::net::tcp::OwnedReadHalf>,
+        NoMetrics,
+        DefaultPolicy,
+        abs_art_facade::Runtime,
+    >;
+
+    /// 测试客户端使用的 smux 连接。
+    type TestClientConn = MuxConnection<TestClientConnCfg>;
+
+    /// 测试客户端配置。
+    type TestClientCfg = rpc_core_v1::ClientConfig<TestClientConn>;
+
+    /// 连接真实测试服务端并返回插件客户端（空插件）。
+    async fn connect_test_client_(
+        addr_: std::net::SocketAddr,
+    ) -> PluggableMptpClient<TestClientCfg, MptpPlugins> {
+        let stream_ = TcpStream::connect(addr_).await.expect("连接测试服务端");
+        stream_.set_nodelay(true).expect("设置客户端 TCP_NODELAY");
+        let (read_, write_) = stream_.into_split();
+        let rx_ =
+            BuffRead::try_new(read_, K_CONN_RING_CAP, DefaultAllocConfig).expect("客户端读环");
+        let tx_ = BuffWrite::try_new_local(write_, K_CONN_RING_CAP, DefaultAllocConfig)
+            .expect("客户端写环");
+        let opts_ = BasicOpts::default();
+        let delivery_ = HandshakeAgent::new(tx_, rx_)
+            .invite_async(&opts_, AcceptAllEntries)
+            .await
+            .expect("客户端 smux 握手");
+        let art_rt_ = default_rt_();
+        let (delivery_, cfg_) =
+            DefaultConnCfg::<_, _, NoMetrics, DefaultPolicy, abs_art_facade::Runtime>::new_with_rt(
+                delivery_,
+                DefaultPolicy,
+                art_rt_,
+            );
+        let conn_ = MuxConnection::new(delivery_, cfg_);
+        let shared_ = Shared::new(conn_, CoreAlloc);
+        let client_ = MptpClient::<TestClientCfg>::new(shared_);
+        PluggableMptpClient::new(client_, MptpPlugins::empty())
     }
 
     /// 测试服务端接受裸 TCP 连接后不崩溃，且仍可继续接受后续连接并优雅关闭。
@@ -442,6 +506,176 @@ mod tests_ {
                 drop(alice_conn_);
                 drop(bob_conn_);
                 let _ = timeout(Duration::from_secs(5u64), alice_rx_.recv()).await;
+                let _ = shutdown_tx_.send(());
+                let server_result_ = server_handle_.await;
+                assert!(
+                    server_result_.is_ok(),
+                    "服务任务不应 panic：{server_result_:?}"
+                );
+                let server_result_ = server_result_.expect("服务任务完成");
+                assert!(
+                    server_result_.is_ok(),
+                    "优雅关闭应返回 Ok：{server_result_:?}"
+                );
+            })
+            .await;
+    }
+
+    /// 测试真实连接上的 controller unary 端点：path/header/body 绑定、错误映射、无体回复
+    /// 与 controller 声明的中间件。
+    /// Test controller unary endpoints over a real connection: path/header/body binding,
+    /// error mapping, no-body replies and controller-declared middleware.
+    ///
+    /// - 手段：启动真实监听服务端，用空插件客户端与 `RoomsController` 的宏生成客户端代理
+    ///   依次调用 View/Post/Drop/Head；覆盖 path 参数、body、header、404/400/409/501 错误。
+    /// - 判断：列表与单个房间返回默认房间；未知房间 404；重复创建 409；写不支持房间 501；
+    ///   Head 带 `x-room-probe: ok` 成功、非法探针 400；Drop 默认房间 409。
+    ///
+    /// - Means: start the real listener, use an empty-plugin client and the generated
+    ///   `RoomsController` proxy to call View/Post/Drop/Head with path/body/header inputs.
+    /// - Verdict: list/single room return the default room; unknown room 404; duplicate
+    ///   create 409; unsupported create 501; Head succeeds with `x-room-probe: ok` and fails
+    ///   400 otherwise; Drop of the default room 409.
+    #[tokio::test]
+    async fn e2e_controller_unary_binding_and_middleware_() {
+        let art_rt_ = default_rt_();
+        let scope_ = art_rt_.local_scope();
+        let listener_ = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定测试端口");
+        let addr_ = listener_.local_addr().expect("取得测试端口地址");
+
+        let (shutdown_tx_, shutdown_rx_) = oneshot::channel::<()>();
+        let server_scope_ = scope_.clone();
+        let server_handle_ = scope_.spawn_local(async move {
+            serve_on_listener_(&server_scope_, listener_, async move {
+                let _ = shutdown_rx_.await;
+            })
+            .await
+        });
+
+        scope_
+            .run_until(async move {
+                let client_ = connect_test_client_(addr_).await;
+                let proxy_ = crate::serving::rooms::__rpc_controller_RoomsController::rpc(&client_);
+
+                let list_ = proxy_
+                    .list_rooms()
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await
+                    .expect("View rooms 应成功");
+                assert_eq!(list_.rooms.len(), 1usize);
+                assert_eq!(list_.rooms[0].id, 1u64);
+                assert_eq!(list_.rooms[0].name, "general");
+
+                let room_ = proxy_
+                    .get_room(1u64)
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await
+                    .expect("View 单个房间应成功");
+                assert_eq!(room_, list_.rooms[0]);
+
+                let missing_ = proxy_
+                    .get_room(2u64)
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(
+                    matches!(
+                        missing_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::NotFound
+                    ),
+                    "未知房间应返回 404：{missing_:?}"
+                );
+
+                let duplicate_ = proxy_
+                    .create_room(CreateRoom {
+                        name: "general".to_string(),
+                    })
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(
+                    matches!(
+                        duplicate_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::new(409u16)
+                    ),
+                    "重复创建默认房间应返回 409：{duplicate_:?}"
+                );
+
+                let unsupported_ = proxy_
+                    .create_room(CreateRoom {
+                        name: "random".to_string(),
+                    })
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(
+                    matches!(
+                        unsupported_,
+                        Err(RpcError::Remote { status, .. })
+                            if status == Status::NotImplemented
+                    ),
+                    "创建非默认房间应返回 501：{unsupported_:?}"
+                );
+
+                let head_ok_ = proxy_
+                    .head_room(1u64, "ok".to_string())
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(head_ok_.is_ok(), "Head 带合法 header 应成功：{head_ok_:?}");
+
+                let head_bad_ = proxy_
+                    .head_room(1u64, "bad".to_string())
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(
+                    matches!(
+                        head_bad_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::BadRequest
+                    ),
+                    "非法 header 值应返回 400：{head_bad_:?}"
+                );
+
+                // 宏在业务方法前完成 header 缺失与 path 解析；两者都应短路成 400。
+                let missing_header_ =
+                    call_endpoint_no_body_async(&client_, AccessMethod::Head, "im/v1/rooms/1", ())
+                        .may_cancel_with(NonCancellableToken::new())
+                        .await;
+                assert!(
+                    matches!(
+                        missing_header_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::BadRequest
+                    ),
+                    "缺少请求头应在业务方法前返回 400：{missing_header_:?}"
+                );
+
+                let bad_path_ = call_endpoint_no_body_async(
+                    &client_,
+                    AccessMethod::Head,
+                    "im/v1/rooms/abc",
+                    (),
+                )
+                .may_cancel_with(NonCancellableToken::new())
+                .await;
+                assert!(
+                    matches!(
+                        bad_path_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::BadRequest
+                    ),
+                    "非法 path 参数应在业务方法前返回 400：{bad_path_:?}"
+                );
+
+                let drop_default_ = proxy_
+                    .delete_room(1u64)
+                    .may_cancel_with(NonCancellableToken::new())
+                    .await;
+                assert!(
+                    matches!(
+                        drop_default_,
+                        Err(RpcError::Remote { status, .. }) if status == Status::new(409u16)
+                    ),
+                    "删除默认房间应返回 409：{drop_default_:?}"
+                );
+
+                drop(client_);
                 let _ = shutdown_tx_.send(());
                 let server_result_ = server_handle_.await;
                 assert!(

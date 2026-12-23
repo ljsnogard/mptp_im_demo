@@ -13,7 +13,7 @@
 
 extern crate alloc;
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 use abs_cancel::TrMayCancel;
 use denco_macro::{Decode, Encode, TrHasTypeId};
@@ -169,6 +169,70 @@ pub enum RoomEvent {
 }
 
 impl_body_codec!(RoomEvent);
+
+/// 一个房间的摘要信息。
+///
+/// # Examples
+///
+/// ```
+/// use im_protocol::RoomInfo;
+///
+/// let room = RoomInfo {
+///     id: 1,
+///     name: "general".into(),
+///     message_count: 0,
+/// };
+/// assert_eq!(room.id, 1);
+/// ```
+#[derive(Clone, Debug, Decode, Encode, PartialEq, TrHasTypeId)]
+pub struct RoomInfo {
+    /// 房间标识。
+    pub id: u64,
+
+    /// 房间名。
+    pub name: String,
+
+    /// 房间内已经广播的消息条数（当前 demo 只维护默认房间，未持久化）。
+    pub message_count: u64,
+}
+
+impl_body_codec!(RoomInfo);
+
+/// 房间列表响应。
+///
+/// # Examples
+///
+/// ```
+/// use im_protocol::RoomList;
+///
+/// let list = RoomList { rooms: Vec::new() };
+/// assert!(list.rooms.is_empty());
+/// ```
+#[derive(Clone, Debug, Decode, Encode, PartialEq, TrHasTypeId)]
+pub struct RoomList {
+    /// 当前可见的房间。
+    pub rooms: Vec<RoomInfo>,
+}
+
+impl_body_codec!(RoomList);
+
+/// 创建房间的请求体。
+///
+/// # Examples
+///
+/// ```
+/// use im_protocol::CreateRoom;
+///
+/// let request = CreateRoom { name: "random".into() };
+/// assert_eq!(request.name, "random");
+/// ```
+#[derive(Clone, Debug, Decode, Encode, PartialEq, TrHasTypeId)]
+pub struct CreateRoom {
+    /// 期望的房间名。
+    pub name: String,
+}
+
+impl_body_codec!(CreateRoom);
 
 /// 聊天室服务契约：向默认房间发送一条消息并返回服务端补齐序号/时间后的完整消息。
 ///
