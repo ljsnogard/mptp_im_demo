@@ -20,6 +20,14 @@ check:
 package: test check
     cd {{repo}}/crates/client_app && nsh package --target android --abi x86_64 -o .nsh/out-x86_64
 
+# 运行 Linux 桌面开发会话（与 Android 同时运行时使用不同端口）。
+desktop:
+    cd {{repo}}/crates/client_app && nsh run --target linux --port 8791
+
+# 打包 Linux 桌面版。
+package-linux: check
+    cd {{repo}}/crates/client_app && nsh package --target linux -o .nsh/out-linux
+
 # 一条命令启动 README 中的终端 A/B/C：模拟器窗口 + im_server + client_app。
 start:
     bash {{repo}}/scripts/android_demo.sh

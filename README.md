@@ -6,8 +6,10 @@
 - 服务端：`im_server`，异步运行时经 `abs_art` 抽象（默认 **compio**），跨任务消息队列使用
   **mpmc-chan**，持久化使用 **Turso** 本地嵌入式异步 API；
 - 客户端库：`im_client`，同样默认 compio + mpmc-chan，提供认证、房间/频道管理与按频道收发；
-- nsh GUI：`client_app`，Discord 核心布局（服务器栏、频道栏、文字/语音频道分组、消息区、
-  聊天室面板）；语音频道本轮只作为硬实时对标目标展示，没有真实语音；
+- nsh GUI：`client_app`，同一套 nsh 应用代码同时构建 Android 与 Linux 桌面；两端共享
+  服务器栏、频道栏、文字/语音频道分组、消息区、聊天室面板与全部状态/网络逻辑，Android 使用
+  紧凑移动壳，Linux 使用自绘标题栏、应用菜单与更宽的桌面壳；语音频道本轮只作为硬实时
+  对标目标展示，没有真实语音；
 - 语音 channel 的硬实时信令、离线消息与附件等细节尚未实现。
 
 ## 结构
@@ -17,7 +19,7 @@
 | [`crates/protocol`](crates/protocol/src/lib.rs) | DTO、路径构造、输入校验、`AuthService`（`#[rpc(service)]`）与频道 Pull/Push 类型头元信息 |
 | [`crates/server`](crates/server/src/lib.rs) | 注册/登录 Call 服务、受保护的账号与房间/频道 controller、每文字频道手写 `Pull`/`Push`、Turso DB actor、compio + smux 装配 |
 | [`crates/client`](crates/client/src/lib.rs) | 后台连接线程：compio + smux、认证 token 插件、动态路径 controller 调用、每频道 Pull/Push 任务 |
-| [`crates/client_app`](crates/client_app/src/lib.rs) | nsh Rust GUI（Android/桌面开发目标） |
+| [`crates/client_app`](crates/client_app/src/lib.rs) | nsh Rust GUI：`state`/`ui`/`features` 共享层 + `shell::mobile`/`shell::desktop` 平台壳，一个应用工程构建 Android 与 Linux 桌面 |
 
 ## 协议与端点
 
@@ -82,6 +84,12 @@ nsh check
 
 # 构建 x86_64 Android APK（需配置 Android SDK/NDK；输出在 crates/client_app/.nsh/out-*）
 nsh package --target android --abi x86_64 -o .nsh/out-x86_64
+
+# 运行 Linux 桌面版（需要 GTK 4.14+；与 Android 同时运行时使用不同 --port）
+nsh run --target linux --port 8791
+
+# 构建 Linux 桌面版（输出在 crates/client_app/.nsh/out-linux）
+nsh package --target linux -o .nsh/out-linux
 ```
 
 ### 环境变量与参数
@@ -106,6 +114,8 @@ just package          # test + check + package
 just start            # 可见模拟器窗口 + im_server + nsh run
 just android          # start 的别名
 just android-headless # 同上，模拟器加 -no-window
+just desktop          # Linux 桌面开发会话（端口 8791）
+just package-linux    # 打包 Linux 桌面版
 ```
 
 ### Android 模拟器
@@ -127,11 +137,41 @@ cargo run -p im_server
 
 # 终端 C：将客户端运行到模拟器
 cd crates/client_app
-nsh run --target android --device emulator-5554
+nsh run --target android --device emulator-5554 --port 8790
 ```
 
 `nsh run` 是持续运行的开发会话，看到 `Launched ... on emulator-5554` 后不要等待它自行退出，
 测试结束用 `Ctrl+C` 结束。`client_app` 使用 `nsh-base` 最小特性集以减小 Android 打包体积。
+
+### Linux 桌面版与双端联调
+
+`client_app` 只有一个 `nsh.json`、一个应用 id 与一套主题，平台差异集中在 `src/shell/`：
+
+- `shell::mobile`：Android 紧凑三栏（56px 服务器栏 + 150px 频道栏 + 聊天区）；
+- `shell::desktop`：Linux 桌面工作区（72px 服务器栏 + 240px 频道栏 + 聊天区），自绘 40px
+  标题栏、应用菜单（文件/编辑/视图）与窗口最小尺寸；`Ctrl+Shift+R` 切换聊天室面板；
+- 共享层：`src/state.rs`（认证/房间/频道/消息与全部动作）、`src/ui/`（主题 token、按钮、
+  输入框）、`src/features/`（登录、频道栏、聊天区、聊天室面板）。
+
+`nsh run` 的默认开发会话端口是 8790；**同时运行两个目标时必须给它们不同的 `--port`**，
+否则后启动的会话会替换同一端口上的前一个：
+
+```bash
+# 终端 A：服务端
+cargo run -p im_server
+
+# 终端 B：Android（先启动模拟器，见上一节）
+cd crates/client_app
+nsh run --target android --device emulator-5554 --port 8790
+
+# 终端 C：Linux 桌面
+cd crates/client_app
+nsh run --target linux --port 8791
+```
+
+两个应用使用同一个服务端与协议；Android 默认连接 `10.0.2.2:7777`（模拟器访问宿主机），
+Linux 桌面默认连接 `127.0.0.1:7777`，登录页可修改服务器地址。双端注册不同用户、加入同一个
+聊天室并进入同一个文字频道后，可以互相看到对方发送的消息。
 
 ## 测试覆盖
 

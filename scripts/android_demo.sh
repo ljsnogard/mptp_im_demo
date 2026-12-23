@@ -7,6 +7,7 @@
 #   IM_ANDROID_SERIAL=emulator-5554
 #   IM_ANDROID_HEADLESS=1        给 emulator 加 -no-window
 #   IM_ANDROID_PORT=7777         服务端端口
+#   IM_NSH_PORT=8790             Android 开发会话端口（与 Linux 桌面同时运行时要换一个）
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,6 +17,7 @@ mkdir -p "$log_dir"
 avd="${IM_ANDROID_AVD:-im_demo_b}"
 serial="${IM_ANDROID_SERIAL:-emulator-5554}"
 http_port="${IM_ANDROID_PORT:-7777}"
+nsh_port="${IM_NSH_PORT:-8790}"
 
 if [[ -n "${ANDROID_HOME:-}" ]]; then
   export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -112,4 +114,4 @@ fi
 
 # 4) 运行 nsh 开发会话；这是持续运行的前台命令，Ctrl+C 结束。
 cd "$repo_dir/crates/client_app"
-exec nsh run --target android --device "$serial"
+exec nsh run --target android --device "$serial" --port "$nsh_port"
