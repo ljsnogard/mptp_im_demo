@@ -17,7 +17,7 @@
 //! `Drop` no-body replies, error mapping and controller-installed middleware. Only the
 //! default room exists, so unsupported mutations return explicit business errors.
 
-use im_protocol::{CreateRoom, K_DEFAULT_ROOM, RoomInfo, RoomList};
+use im_protocol::{K_DEFAULT_ROOM, RoomInfo, RoomList};
 use rpc_core_v1::{serving::TrReplyError, x_deps::abs_mptp::spec::Status};
 use rpc_svc_macro::rpc;
 
@@ -99,13 +99,13 @@ impl RoomsController {
         }
     }
 
-    /// `Post im/v1/rooms`：请求体创建房间；当前 demo 只支持默认房间。
-    #[rpc(post = "rooms")]
-    async fn create_room(
-        &self,
-        #[rpc(from = "body")] request: CreateRoom,
-    ) -> Result<RoomInfo, RoomError> {
-        if request.name == K_DEFAULT_ROOM {
+    /// `Post im/v1/rooms/new/{name}`：path 参数创建房间；当前 demo 只支持默认房间。
+    ///
+    /// 这里不在协议端定义 `CreateRoom` 之类的请求 DTO：客户端用路径参数就能完整表达
+    /// 这个请求，宏直接把 path 绑定到方法参数。
+    #[rpc(post = "rooms/new/{name}")]
+    async fn create_room(&self, name: String) -> Result<RoomInfo, RoomError> {
+        if name == K_DEFAULT_ROOM {
             Err(RoomError::Conflict("默认房间已存在".to_string()))
         } else {
             Err(RoomError::Unsupported(format!(

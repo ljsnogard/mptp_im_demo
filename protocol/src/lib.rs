@@ -18,7 +18,6 @@ use alloc::{string::String, vec::Vec};
 use abs_cancel::TrMayCancel;
 use denco_macro::{Decode, Encode, TrHasTypeId};
 use rpc_core_v1::{
-    impl_body_codec,
     messaging::RpcResult,
     stream::{AcceptType, BodyCodec, RpcDataTypeInfo, TrDataTypeId},
 };
@@ -105,8 +104,6 @@ pub struct ChatPost {
     pub text: String,
 }
 
-impl_body_codec!(ChatPost);
-
 /// 服务端广播给订阅者的一条聊天消息。
 ///
 /// # Examples
@@ -137,8 +134,6 @@ pub struct ChatMessage {
     pub timestamp_ms: u64,
 }
 
-impl_body_codec!(ChatMessage);
-
 /// `Pull` 流里逐项发送的事件。
 ///
 /// `Ping` 由服务端在空闲时周期性写入 PEBB，用于让断开的客户端在下一次写入时被发现；
@@ -168,8 +163,6 @@ pub enum RoomEvent {
     Ping,
 }
 
-impl_body_codec!(RoomEvent);
-
 /// 一个房间的摘要信息。
 ///
 /// # Examples
@@ -196,8 +189,6 @@ pub struct RoomInfo {
     pub message_count: u64,
 }
 
-impl_body_codec!(RoomInfo);
-
 /// 房间列表响应。
 ///
 /// # Examples
@@ -213,26 +204,6 @@ pub struct RoomList {
     /// 当前可见的房间。
     pub rooms: Vec<RoomInfo>,
 }
-
-impl_body_codec!(RoomList);
-
-/// 创建房间的请求体。
-///
-/// # Examples
-///
-/// ```
-/// use im_protocol::CreateRoom;
-///
-/// let request = CreateRoom { name: "random".into() };
-/// assert_eq!(request.name, "random");
-/// ```
-#[derive(Clone, Debug, Decode, Encode, PartialEq, TrHasTypeId)]
-pub struct CreateRoom {
-    /// 期望的房间名。
-    pub name: String,
-}
-
-impl_body_codec!(CreateRoom);
 
 /// 聊天室服务契约：向默认房间发送一条消息并返回服务端补齐序号/时间后的完整消息。
 ///

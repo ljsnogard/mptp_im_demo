@@ -273,7 +273,7 @@ mod tests_ {
     use core::time::Duration;
 
     use im_client::{ClientEvent, start};
-    use im_protocol::{ChatMessage, CreateRoom};
+    use im_protocol::ChatMessage;
     use mptp_smux::client::MptpClient;
     use rpc_core_v1::{
         client::{MptpPlugins, PluggableMptpClient, call_endpoint_no_body_async},
@@ -588,9 +588,7 @@ mod tests_ {
                 );
 
                 let duplicate_ = proxy_
-                    .create_room(CreateRoom {
-                        name: "general".to_string(),
-                    })
+                    .create_room("general".to_string())
                     .may_cancel_with(NonCancellableToken::new())
                     .await;
                 assert!(
@@ -602,9 +600,7 @@ mod tests_ {
                 );
 
                 let unsupported_ = proxy_
-                    .create_room(CreateRoom {
-                        name: "random".to_string(),
-                    })
+                    .create_room("random".to_string())
                     .may_cancel_with(NonCancellableToken::new())
                     .await;
                 assert!(
