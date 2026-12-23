@@ -68,7 +68,7 @@ helper 接入插件客户端，以及 `im_demo` 的 Call、Pull、手写 Push �
    - controller unary 端点没有类型头 metadata/响应类型头，客户端也走 untyped helper；
    - controller 客户端代理只覆盖非 Pull/0 或 1 body 的情况，且位于服务端隐藏模块；
    - 这些边界可以保留到 Tier 2，但必须在 Tier 1 文档中明确列出，不能靠手写复制掩盖。
-   - **本轮状态**：已生成 `{Self}Contract`（interface / patterns / 每端点 pattern 与
+   - **本轮状态**：已生成 `{Self}Contract`（controller 基础路径 / patterns / 每端点 pattern 与
      `RpcDataTypeInfo`）并为 controller unary 挂类型头与 `RpcEndpointInfo`；controller
      客户端代理现支持 path/header/body 参数，但仍只生成在服务端隐藏模块；协议端与宏端
      路径/类型信息的跨 crate 共享仍待设计。
@@ -139,25 +139,26 @@ helper 接入插件客户端，以及 `im_demo` 的 Call、Pull、手写 Push �
 形状与宏能提供的基础能力补齐：
 
 1. **框架 controller 公共基础**：`mptp_serving` 新增 `TrController<C, B>` 装配契约
-   （`INTERFACE` / `PATTERNS` / `install_into` / `install_with_middleware`）、每请求
+   （`CONTROLLER` / `PATTERNS` / `install_into` / `install_with_middleware`）、每请求
    `ControllerBase` 基础视图（method / location / route / header / auth identity /
    cancel / 待写响应头）与 `TrFromHeaderParam` 请求头解析契约。controller 采用“实现
    trait + 组合基础视图”，不是继承基类。
-2. **宏生成 controller 契约与参数绑定**：`#[rpc(interface = "...")]` 实现
-   `TrController`、生成 `{Self}Contract`（`INTERFACE` / `PATTERNS` / `*_PATTERN` /
+2. **宏生成 controller 契约与参数绑定**：`#[rpc(controller = "...")]` 实现
+   `TrController`、生成 `{Self}Contract`（`CONTROLLER` / `PATTERNS` / `*_PATTERN` /
    `*_INFO`，无占位时还有 `*_LOCATION`）；端点参数支持
    `#[rpc(from = "path|header|body|parts", param = "...")]`，path 同名自动推断、header
    显式声明并按 ASCII 大小写不敏感查找、body 唯一、parts 走 `TrFromRequestParts`；提取/
-   解析失败在业务方法前短路。`Push` 宏入口明确拒绝。
-3. **controller 中间件集成/组装**：`#[rpc(interface = "...", middleware = Type)]` 声明的
+   解析失败在业务方法前短路。`controller` 字符串是基础路径，方法 pattern 相对它；
+   `"."` 表示基础路径本身。`Push` 宏入口明确拒绝。
+3. **controller 中间件集成/组装**：`#[rpc(controller = "...", middleware = Type)]` 声明的
    中间件类型（需 `TrMiddleware<C, B>`）在生成的 installer 中按声明顺序追加到 router
    共享管线；demo 的 `RoomsController` 已用该方式安装 `TypeCheckMiddleware_`，不再手写
    `router.use_middleware(...)`。
 4. **demo 与验收**：demo 新增 `RoomsController` 的 `View/Post/Drop/Head` 端点、房间 DTO、
    真实连接 E2E（path/header 绑定、404/400/409/501 错误映射、无体 Head/Drop、显式
    Head 的 header 参数、controller 安装中间件），并保留原 Call→Pull 广播 E2E。协议端
-   不再定义 `CreateRoom` 等只为服务端请求抽象服务的包装 DTO：`create_room` 直接使用
-   path 参数。body 类型直接使用 denco 的 `TrEncode` / `TrDecode`，已移除
+   不再定义 `CreateRoom` 等只为服务端请求抽象服务的包装 DTO：`create_room` 用
+   `#[rpc(post = ".")]` 挂在 controller 根上，name 直接作为 body 方法参数。body 类型直接使用 denco 的 `TrEncode` / `TrDecode`，已移除
    `TrBodyCodec` 与 `impl_body_codec!`。验证命令见 §0.7。
 5. **仍待/明确边界**：跨 crate 的 controller 契约放置（`{Self}Contract` 目前仍在
    controller 所在 crate；客户端代理也生成在服务端 crate 的隐藏模块，跨 crate 客户端
@@ -313,8 +314,8 @@ pub trait RoomService {
 /// [宏生成] 服务契约的关联常量（形状示意）。
 ///
 /// 路径只在端点声明处写一次：
-/// - `#[rpc(interface = "im/v1")]` + `#[rpc(view = "rooms")]` 生成完整路径；
-/// - `#[rpc(pull = "rooms/{room_id}/events")]` 生成 Pull 路径与类型信息；
+/// - `#[rpc(controller = "im/v1/rooms")]` + `#[rpc(view = ".")]` 生成完整路径；
+/// - `#[rpc(pull = "{room_id}/events")]` 生成 Pull 路径与类型信息；
 /// - 手写 Push 的 pattern/type-info 也属于同一份服务契约。
 ///
 /// 客户端和服务端都引用这里的关联常量（如 `RoomControllerSvc::K_ROOM_EVENTS`），
@@ -325,7 +326,7 @@ pub trait RoomService {
 pub struct RoomControllerSvc;
 
 impl RoomControllerSvc {
-    /// [宏生成] 来自 controller 的 `interface` 声明。
+    /// [宏生成] 来自 controller 的 `controller` 基础路径声明。
     pub const PREFIX: &'static str = "im/v1/rooms";
 
     /// [宏生成] 各端点完整 pattern；`{room_id}` 等占位与宏生成的 handler 一致。
@@ -435,7 +436,10 @@ Rust 语法和响应形状。
 MPTP 在方法参数上使用 `#[rpc(...)]` 属性，语法与参考框架的“显式覆盖 + 常用推断”一致：
 
 ```rust
-/// [宏生成] `#[rpc(interface = "...")]` 控制器。
+/// [宏生成] `#[rpc(controller = "...")]` 控制器。
+///
+/// `controller` 是基础路径：发往该路径及其子路径的请求都归这个 controller 管；
+/// 方法上的 `"."` 表示基础路径本身，不再重复书写基础路径段。
 ///
 /// 参数来源示例：
 /// - `room_id` 未标注且同名占位存在于 pattern → 自动推断为 path；
@@ -443,10 +447,10 @@ MPTP 在方法参数上使用 `#[rpc(...)]` 属性，语法与参考框架的“
 /// - `#[rpc(param = "X-Trace-Id", from = "header")]` 显式绑定请求头；
 /// - `#[rpc(from = "body")]` 显式声明唯一请求体；
 /// - `#[rpc(from = "parts")]` 调用 `TrFromRequestParts`（AuthIdentity / App<T> / Conn<T>）。
-#[rpc(interface = "im/v1")]
+#[rpc(controller = "im/v1/rooms")]
 impl RoomsController {
     /// `View /im/v1/rooms/{room_id}`
-    #[rpc(view = "rooms/{room_id}")]
+    #[rpc(view = "{room_id}")]
     async fn get_room(
         &self,
         room_id: RoomId,
@@ -457,24 +461,24 @@ impl RoomsController {
         self.hub_.describe_room_(room_id).await
     }
 
-    /// `Post /im/v1/rooms/new/{name}`：客户端用 path 参数完整表达创建请求；
-    /// 不再为了服务端抽象在协议端造一个 `CreateRoom` 请求 DTO。
-    #[rpc(post = "rooms/new/{name}")]
+    /// `Post /im/v1/rooms`：`"."` 表示 controller 基础路径本身。
+    /// 这里不在协议端造 `CreateRoom` 请求 DTO，name 直接作为方法参数从 body 解码。
+    #[rpc(post = ".")]
     async fn create_room(
         &self,
-        name: String,
+        #[rpc(from = "body")] name: String,
     ) -> Result<RoomInfo, RoomError> {
         self.hub_.create_room_(name).await
     }
 
     /// `Drop /im/v1/rooms/{room_id}`：path 参数；回复无体。
-    #[rpc(drop = "rooms/{room_id}")]
+    #[rpc(drop = "{room_id}")]
     async fn delete_room(&self, room_id: RoomId) -> Result<(), RoomError> {
         self.hub_.delete_room_(room_id).await
     }
 
     /// `Head /im/v1/rooms/{room_id}`：显式 Head；只写状态与头，不写体。
-    #[rpc(head = "rooms/{room_id}")]
+    #[rpc(head = "{room_id}")]
     async fn room_metadata(
         &self,
         room_id: RoomId,
@@ -485,7 +489,7 @@ impl RoomsController {
     }
 
     /// `Pull /im/v1/rooms/{room_id}/events`：path + header/parts 在流开始前提取。
-    #[rpc(pull = "rooms/{room_id}/events")]
+    #[rpc(pull = "{room_id}/events")]
     fn room_events(
         &self,
         room_id: RoomId,
@@ -499,6 +503,10 @@ impl RoomsController {
 
 规则与边界：
 
+0. **controller 语义**：`#[rpc(controller = "...")]` 的字符串是 controller 的基础路径，
+   发往该路径及其子路径的请求都归这个 controller 管；端点声明里的 pattern 是相对
+   基础路径的路径，`"."` 明确表示基础路径本身。方法 pattern 不应重复 controller 的
+   路径前缀（例如不会出现 `controller = "im/v1"` + `view = "rooms"` 这种语义错位）。
 1. **path**：未标注参数名与 pattern 的 `{name}` 占位一致时自动按 path 绑定；也可用
    `#[rpc(from = "path", param = "name")]` 显式指定。占位名不存在时编译期报错。类型通过
    `TrFromRouteParam` 解析，失败在 handler 前回 400。
@@ -530,7 +538,7 @@ Rust 不能像 ASP.NET Core 的 `ControllerBase` 那样靠继承共享成员，�
 ```rust
 // [框架] mptp_serving::TrController<C, B>：每个 controller 的装配期契约。
 // 宏为每个 controller 生成实现：
-// - const INTERFACE: &'static str;
+// - const CONTROLLER: &'static str;
 // - const PATTERNS: &'static [&'static str];
 // - fn install_into<A>(router, Shared<Self, A>)；
 // - 默认 fn install_with_middleware(router, svc, middleware)。
@@ -539,7 +547,7 @@ where
     C: TrConfig<B> + 'static,
     B: TrBumpListAlloc + AllocatorClone + Send + Sync + 'static,
 {
-    const INTERFACE: &'static str;
+    const CONTROLLER: &'static str;
     const PATTERNS: &'static [&'static str];
 
     fn install_into<A>(
@@ -566,7 +574,7 @@ where
 ```rust
 pub struct RoomsControllerContract;
 impl RoomsControllerContract {
-    pub const INTERFACE: &'static str = "im/v1";
+    pub const CONTROLLER: &'static str = "im/v1/rooms";
     pub const PATTERNS: &'static [&'static str] = &[...];
     pub const GET_ROOM_PATTERN: &'static str = "im/v1/rooms/{room_id}";
     pub const GET_ROOM_INFO: RpcDataTypeInfo = /* 宏生成 */;
@@ -579,12 +587,12 @@ impl RoomsControllerContract {
 
 #### 3.4.4 controller 与中间件的集成/组装
 
-controller 可以在 `interface` 属性里声明安装时要接入 router 的共享中间件：
+controller 可以在 `controller` 属性里声明安装时要接入 router 的共享中间件：
 
 ```rust
 /// [宏生成] 安装时先执行 router.use_middleware(TypeCheckMiddleware_)，
 /// 再绑定该 controller 的全部端点。
-#[rpc(interface = "im/v1", middleware = TypeCheckMiddleware_)]
+#[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
 impl RoomsController { /* ... */ }
 
 // [应用/框架] 装配点只依赖公开契约：
@@ -845,7 +853,7 @@ serve_tcp(listener, app, shutdown).await?;
 | --- | --- | --- | --- |
 | Call 查询 | `client.call::<RoomSvc>().describe_room(id)` | 成功返回 DTO；未知房间返回业务错误；类型头校验生效 | Call/`impl_of`/ClientProxy/错误映射 |
 | controller View | `View /im/v1/rooms` 与 `View /im/v1/rooms/{room_id}` | 列表返回；path 参数解析；未知房间返回业务错误 | View 生成、path 绑定与 client helper |
-| controller Post | `Post /im/v1/rooms/new/{name}`（path 参数） | 创建成功/参数错误；无认证；无需协议端请求 DTO | Post 生成与 path 参数绑定 |
+| controller Post | `Post /im/v1/rooms`（`post = "."`）+ body `name: String` | 创建成功/参数错误；无认证；无需协议端请求 DTO | Post 生成与 body 参数绑定 |
 | controller Drop | `Drop /im/v1/rooms/{room_id}` | path 参数解析；回复无体；业务错误无副作用 | Drop 无体与 path 绑定 |
 | controller Head | `Head /im/v1/rooms/{room_id}` + `X-Room-Probe` header | 回复无体；header 缺失/非法在 handler 前 400；不执行写路径 | Head 无体、header 绑定（不是默认 Head） |
 | Pull | `open_pull_async` 打开房间事件流 | 两个客户端各自独立订阅、join tail、收到广播；取消/断开清理 | 宏 Pull、typed 响应、流生命周期基础 |
