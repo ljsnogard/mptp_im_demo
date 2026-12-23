@@ -174,10 +174,10 @@ impl ChannelActor {
             writer_,
             base_reader_,
             commands_,
-            room_id_: room_id_,
-            channel_id_: channel_id_,
+            room_id_,
+            channel_id_,
             next_seq_: 0u64,
-            ping_interval_: ping_interval_,
+            ping_interval_,
         })
     }
 

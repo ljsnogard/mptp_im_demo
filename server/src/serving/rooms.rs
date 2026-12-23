@@ -32,7 +32,7 @@ pub(crate) struct RoomsController {
 impl RoomsController {
     /// 用共享状态构造 controller。
     pub(crate) fn new_(state_: AppState) -> Self {
-        RoomsController { state_: state_ }
+        RoomsController { state_ }
     }
 
     /// 从认证身份解析用户标识。

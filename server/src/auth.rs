@@ -113,8 +113,8 @@ impl SessionCache {
         self.entries_.insert(
             token_hash_,
             SessionEntry {
-                user_id_: user_id_,
-                expires_at_ms_: expires_at_ms_,
+                user_id_,
+                expires_at_ms_,
             },
         );
     }

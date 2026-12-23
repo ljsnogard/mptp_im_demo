@@ -26,7 +26,7 @@ pub(crate) struct AccountController {
 impl AccountController {
     /// 用共享状态构造 controller。
     pub(crate) fn new_(state_: AppState) -> Self {
-        AccountController { state_: state_ }
+        AccountController { state_ }
     }
 }
 

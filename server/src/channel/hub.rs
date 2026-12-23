@@ -41,7 +41,7 @@ impl ChannelHub {
     pub(crate) fn new_(ping_interval_: Duration) -> Self {
         ChannelHub {
             channels_: Arc::new(RwLock::new(HashMap::new())),
-            ping_interval_: ping_interval_,
+            ping_interval_,
         }
     }
 

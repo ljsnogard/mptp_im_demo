@@ -496,15 +496,14 @@ async fn worker_async_(server_: String, command_rx_: CommandReceiver, event_tx_:
                 }
                 match &watched_ {
                     Some(watched_) => {
-                        if watched_.send_tx_.send_async(text_).await.is_err() {
-                            if !send_event_(
+                        if watched_.send_tx_.send_async(text_).await.is_err()
+                            && !send_event_(
                                 &event_tx_,
                                 ClientEvent::Error("发送失败：频道发送队列已关闭".to_string()),
                             )
                             .await
-                            {
-                                break 'commands;
-                            }
+                        {
+                            break 'commands;
                         }
                     }
                     None => {
@@ -580,9 +579,9 @@ async fn watch_channel_(
     channel_id_: u64,
 ) -> Result<Watched_, String> {
     let events_location_ = channel_events_location(room_id_, channel_id_);
-    let pull_flux_ = open_pull_(&client_, &events_location_).await?;
+    let pull_flux_ = open_pull_(client_, &events_location_).await?;
     let messages_location_ = channel_messages_location(room_id_, channel_id_);
-    let push_flux_ = open_push_(&client_, &messages_location_).await?;
+    let push_flux_ = open_push_(client_, &messages_location_).await?;
 
     let (send_tx_, send_rx_) = outbound_channel_();
     let cancel_ = Arc::new(CancellationSource::new());

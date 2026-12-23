@@ -76,7 +76,7 @@ impl Directory {
         self.users_.insert(
             user_id_,
             UserRecord_ {
-                username_: username_,
+                username_,
             },
         );
     }
@@ -103,7 +103,7 @@ impl Directory {
             room_id_,
             RoomRecord_ {
                 name_,
-                owner_id_: owner_id_,
+                owner_id_,
             },
         );
     }

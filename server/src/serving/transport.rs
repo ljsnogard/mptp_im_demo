@@ -107,7 +107,7 @@ where
     let local_addr_ = listener_
         .local_addr()
         .map_err(|source_| ImServerError::bind_("已绑定的监听地址", source_))?;
-    let db_init_ = open_database_(&config_.db_path()).await?;
+    let db_init_ = open_database_(config_.db_path()).await?;
     let state_ = AppState {
         directory_: db_init_.directory_,
         sessions_: db_init_.sessions_,
@@ -586,11 +586,11 @@ mod tests_ {
 
         // alice 注销后受保护操作应返回认证错误。
         alice_conn_.logout().expect("提交注销");
-        let _ = match recv_event_(&alice_rx_).await {
+        match recv_event_(&alice_rx_).await {
             ClientEvent::LoggedOut => {}
             ClientEvent::Error(detail_) => panic!("注销失败：{detail_}"),
             other_ => panic!("注销后应收到 LoggedOut：{other_:?}"),
-        };
+        }
         alice_conn_
             .create_room("after logout")
             .expect("提交创建房间");

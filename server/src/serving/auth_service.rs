@@ -34,7 +34,7 @@ pub(crate) struct AuthServiceImpl {
 impl AuthServiceImpl {
     /// 用共享状态构造服务实现。
     pub(crate) fn new_(state_: AppState) -> Self {
-        AuthServiceImpl { state_: state_ }
+        AuthServiceImpl { state_ }
     }
 }
 
@@ -91,7 +91,7 @@ where
     let password_hash_ = spawn_blocking_(move || hash_password_(&password_owned_))
         .await
         .map_err(internal_error_)?;
-    let password_hash_ = password_hash_.map_err(|detail_| internal_error_(detail_))?;
+    let password_hash_ = password_hash_.map_err(internal_error_)?;
 
     let token_ = generate_token_();
     let token_hash_ = hash_token_(&token_);

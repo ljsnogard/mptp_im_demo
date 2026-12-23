@@ -9,7 +9,6 @@
 //! The connection type is a `smux_core` `MuxConnection` over `buffex_compio_adapt` halves;
 //! the serving config is `rpc_core_v1::ServingConfig<ServerConn>`.
 
-use abs_art_facade;
 use buffex_compio_adapt::{BuffRead, BuffWrite};
 use compio::net::TcpStream;
 use mptp_serving::{
