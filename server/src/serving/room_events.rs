@@ -1,4 +1,4 @@
-//! 基于 `#[rpc(interface)]` 的 Pull 端点：订阅默认房间事件流。
+//! 基于 `#[rpc(controller)]` 的 Pull 端点：订阅默认房间事件流。
 //!
 //! 路由由 `#[rpc(pull = "general/events")]` 生成，完整模式是
 //! `im/v1/rooms/general/events`；宏为它生成 `Endpoint`、typed response 头与
@@ -90,7 +90,7 @@ impl RoomEventsController {
     }
 }
 
-#[rpc(interface = "im/v1/rooms")]
+#[rpc(controller = "im/v1/rooms")]
 impl RoomEventsController {
     /// `Pull im/v1/rooms/general/events`：逐条返回房间事件。
     #[rpc(pull = "general/events")]

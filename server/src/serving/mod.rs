@@ -5,8 +5,8 @@
 //! - [`types`]：服务端配置类型别名与请求级 bump；
 //! - [`middleware`]：按端点元数据校验类型头的中间件；
 //! - [`chat_service`]：`#[rpc(impl_of(ChatSvc))]` 的 Call 服务实现；
-//! - [`room_events`]：`#[rpc(interface)]` 的 Pull controller；
-//! - [`rooms`]：`#[rpc(interface, middleware)]` 的 View/Post/Drop/Head 房间 controller；
+//! - [`room_events`]：`#[rpc(controller)]` 的 Pull controller；
+//! - [`rooms`]：`#[rpc(controller, middleware)]` 的 View/Post/Drop/Head 房间 controller；
 //! - [`handlers`]：手写 Push 端点与根 404 handler；
 //! - [`router`]：每连接 router 装配；
 //! - [`transport`]：tokio TCP + smux 连接、LocalSet 并发与 [`run_main`]。

@@ -5,14 +5,14 @@
 //!   时回 413 无体。主客户端路径改用宏生成的 `ChatService` Call；该端点作为低层发布
 //!   路径保留。
 //! - 根 handler 与未知房间回 404 无体。
-//! - Pull 房间事件流已迁移到 [`super::room_events`] 的 `#[rpc(interface)]` controller。
+//! - Pull 房间事件流已迁移到 [`super::room_events`] 的 `#[rpc(controller)]` controller。
 //!
 //! # `handlers`: Push endpoint and the root fallback
 //!
 //! The low-level Push endpoint only accepts the `general` room; other room names answer
 //! 404 with no body. Push consumes `ChatPost` items from the request suffix and answers 200
 //! with no body once exhausted. The main client path uses the macro-generated `ChatService`
-//! Call; Pull has moved to the `#[rpc(interface)]` controller in [`super::room_events`].
+//! Call; Pull has moved to the `#[rpc(controller)]` controller in [`super::room_events`].
 
 // 与 `mptp_serving` 作者 trait 的示例一致：保留显式的 `impl Future` 返回形状，而不是把
 // `handle` 写成 `async fn`，以便清晰展示「trait 返回任意 Future」的约定。

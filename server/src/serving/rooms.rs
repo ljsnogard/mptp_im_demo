@@ -79,10 +79,10 @@ fn default_room_info_() -> RoomInfo {
 }
 
 /// 房间 controller：共享中间件由 `middleware = TypeCheckMiddleware_` 声明。
-#[rpc(interface = "im/v1", middleware = TypeCheckMiddleware_)]
+#[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
 impl RoomsController {
     /// `View im/v1/rooms`：列出当前可见房间。
-    #[rpc(view = "rooms")]
+    #[rpc(view = ".")]
     async fn list_rooms(&self) -> Result<RoomList, RoomError> {
         Ok(RoomList {
             rooms: vec![default_room_info_()],
@@ -90,7 +90,7 @@ impl RoomsController {
     }
 
     /// `View im/v1/rooms/{room_id}`：按 path 参数查询房间摘要。
-    #[rpc(view = "rooms/{room_id}")]
+    #[rpc(view = "{room_id}")]
     async fn get_room(&self, room_id: u64) -> Result<RoomInfo, RoomError> {
         if room_id == 1u64 {
             Ok(default_room_info_())
@@ -99,12 +99,12 @@ impl RoomsController {
         }
     }
 
-    /// `Post im/v1/rooms/new/{name}`：path 参数创建房间；当前 demo 只支持默认房间。
+    /// `Post im/v1/rooms`：`"."` 表示 controller 基础路径本身；当前 demo 只支持默认房间。
     ///
-    /// 这里不在协议端定义 `CreateRoom` 之类的请求 DTO：客户端用路径参数就能完整表达
-    /// 这个请求，宏直接把 path 绑定到方法参数。
-    #[rpc(post = "rooms/new/{name}")]
-    async fn create_room(&self, name: String) -> Result<RoomInfo, RoomError> {
+    /// 这里不在协议端定义 `CreateRoom` 之类的请求 DTO：name 直接作为方法参数从 body
+    /// 读取，宏把参数来源与业务方法绑定起来。
+    #[rpc(post = ".")]
+    async fn create_room(&self, #[rpc(from = "body")] name: String) -> Result<RoomInfo, RoomError> {
         if name == K_DEFAULT_ROOM {
             Err(RoomError::Conflict("默认房间已存在".to_string()))
         } else {
@@ -115,7 +115,7 @@ impl RoomsController {
     }
 
     /// `Drop im/v1/rooms/{room_id}`：删除房间；默认房间与未知房间都拒绝。
-    #[rpc(drop = "rooms/{room_id}")]
+    #[rpc(drop = "{room_id}")]
     async fn delete_room(&self, room_id: u64) -> Result<(), RoomError> {
         if room_id == 1u64 {
             Err(RoomError::Conflict("不能删除默认房间".to_string()))
@@ -125,7 +125,7 @@ impl RoomsController {
     }
 
     /// `Head im/v1/rooms/{room_id}`：显式 Head；header 参数必须是 `ok`。
-    #[rpc(head = "rooms/{room_id}")]
+    #[rpc(head = "{room_id}")]
     async fn head_room(
         &self,
         room_id: u64,

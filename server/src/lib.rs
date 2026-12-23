@@ -4,9 +4,9 @@
 //!
 //! - `CALL im/v1/chat`：由协议端 `#[rpc(service)]` 与 `#[rpc(impl_of(ChatSvc))]` 生成，
 //!   向默认房间发布一条聊天消息；
-//! - `Pull im/v1/rooms/general/events`：由 `#[rpc(interface)]` 的 Pull controller 生成，
+//! - `Pull im/v1/rooms/general/events`：由 `#[rpc(controller)]` 的 Pull controller 生成，
 //!   订阅房间事件流（`RoomEvent`）；
-//! - `View/Post/Drop/Head im/v1/rooms...`：由 `#[rpc(interface, middleware)]` 的房间
+//! - `View/Post/Drop/Head im/v1/rooms...`：由 `#[rpc(controller, middleware)]` 的房间
 //!   controller 生成，覆盖 path/header/body 参数、无体回复、错误映射与共享中间件装配；
 //! - `Push im/v1/rooms/{room}/messages`：保留的手写低层发布端点（`ChatPost`），主客户端
 //!   路径使用上面的 Call 服务。
