@@ -42,6 +42,52 @@ nsh check
 nsh package --target android --abi x86_64 -o .nsh/out-x86_64
 ```
 
+### just 快捷方式
+
+在 `mptp_im_demo` 根目录可以一次过完成上面三件事（workspace 测试 → `nsh check` →
+Android APK 打包），也可以直接跑完整的 Android 模拟器流程：
+
+```bash
+just package          # test + check + package
+just start            # 一条命令启动终端 A/B/C：可见模拟器窗口 + im_server + nsh run
+just android          # start 的别名
+just android-headless # 同上，模拟器加 -no-window
+```
+
+`just start` 会在同一个命令里完成下面「终端 A / 终端 B / 终端 C」三件事；
+如果当前模拟器是之前以 `-no-window` 启动的，`start` 会先停掉它并以可见窗口
+重新启动。上述手动执行方法仍保留在本节和下一节，便于单独排错。
+
+### Android 模拟器
+
+本机有 `/dev/kvm` 时使用 KVM 硬件加速；没有 `/dev/kvm` 时可在 `emulator`
+命令中加 `-no-accel` 改用 TCG 软件模拟（冷启动约需 5 分钟）。
+
+```bash
+# 首次使用 Android 目标前安装 runtime（下载失败时先设置 HTTP(S)_PROXY）
+nsh component add android
+
+# 终端 A：启动模拟器（无桌面时加 -no-window）
+emulator -avd im_demo_b -no-audio -no-boot-anim -gpu swiftshader_indirect \
+  -no-snapshot -no-snapshot-save &
+adb wait-for-device
+until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+  sleep 5
+done
+
+# 终端 B：启动服务端（默认监听 0.0.0.0:7777）
+cargo run -p im_server
+
+# 终端 C：将客户端运行到模拟器
+cd client_app
+nsh run --target android --device emulator-5554
+```
+
+无桌面环境或自动化测试时，可给 `emulator` 加 `-no-window`，并用
+`adb -s emulator-5554 exec-out screencap -p > /tmp/im_demo.png` 查看画面。
+`nsh run` 是持续运行的开发会话，看到 `Launched ... on emulator-5554` 后不要等待它
+自行退出，测试结束用 `Ctrl+C` 结束。
+
 `im_server` 的 `e2e_two_clients_call_to_pull_broadcast_` 覆盖：alice 通过 Call 发送并收到
 Pull 回显（`seq=1`）、bob 加入后只收 join 之后的消息（`seq=2`）、两端收到完全一致的广播、
 优雅关闭。`client_app` 使用 `nsh-base` 最小特性集以减小 Android 打包体积。

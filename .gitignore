@@ -1,4 +1,5 @@
 target/
+.tmp/
 .nsh/
 client_app/.nsh/
 client_app/target/
