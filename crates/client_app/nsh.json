@@ -8,5 +8,22 @@
   "android": {
     "targetSdk": 36,
     "usesCleartextTraffic": true
+  },
+  "theme": "theme.json",
+  "appearance": "dark",
+  "window": {
+    "title": "MPTP IM Demo",
+    "defaultSize": {
+      "width": 1180,
+      "height": 760
+    },
+    "minSize": {
+      "width": 900,
+      "height": 560
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 40
+    }
   }
 }
