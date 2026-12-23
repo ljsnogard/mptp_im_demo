@@ -11,3 +11,9 @@ denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev
 rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
 rpc_svc_macro = { path = "../../mptp_rpc/crates/rpc_svc_macro" }
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+
+[dev-dependencies]
+# 仅用于 allocator 泛型 / BumpListAlloc 解码 spike；不进入 protocol 库本身。
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = ["str_alloc"] }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git", features = ["stats"] }
+mp_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }

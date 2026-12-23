@@ -1432,7 +1432,10 @@ version = "0.1.0"
 dependencies = [
  "abs_cancel",
  "abs_denco",
+ "abs_str",
+ "bumplist_alloc",
  "denco_macro",
+ "mp_denco",
  "rpc_core_v1",
  "rpc_svc_macro",
 ]
