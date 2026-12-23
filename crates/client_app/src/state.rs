@@ -13,7 +13,10 @@
 //!   执行器无关，nsh engine 线程可以直接 `.recv_async().await`。
 //! - `generation` 信号记录当前连接代次：旧连接的事件任务在代次变化后忽略事件并退出。
 
-use im_client::{ChatConnection, ClientBump, ClientEvent, SendError, start};
+use im_client::{
+    ChatConnection, ClientBump, ClientEvent, SendError, Socks5Proxy, StartOptions,
+    start_with_options,
+};
 use im_protocol::{ChannelInfo, ChannelKind, ChatMessage, RoomInfo, UserInfo};
 use nsh_core::prelude::*;
 
@@ -27,12 +30,20 @@ pub(crate) struct AppState {
     owner: Owner,
     /// 登录/注册表单。
     pub(crate) server: Signal<String>,
+    /// 可选的 SOCKS5 代理。
+    pub(crate) proxy: Signal<String>,
     /// 用户名输入。
     pub(crate) username: Signal<String>,
     /// 密码输入。
     pub(crate) password: Signal<String>,
     /// 连接、认证与频道订阅的提示文本。
     pub(crate) status: Signal<SharedString>,
+    /// 当前提示是否为错误（用于错误颜色）。
+    pub(crate) status_error: Signal<bool>,
+    /// 最近一次错误详情，连接断开时用于保留失败原因。
+    last_error: Signal<Option<String>>,
+    /// 当前认证动作是注册还是登录（`None` 表示没有进行中的认证）。
+    pending_register: Signal<Option<bool>>,
     /// 当前登录用户。
     pub(crate) user: Signal<Option<UserInfo<ClientBump>>>,
     /// 是否正在连接/认证。
@@ -86,9 +97,13 @@ impl AppState {
             "10.0.2.2:7777"
         };
         let server = signal(String::from(default_server_));
+        let proxy = signal(String::new());
         let username = signal(String::new());
         let password = signal(String::new());
         let status = signal(SharedString::from("未连接"));
+        let status_error = signal(false);
+        let last_error = signal(Option::<String>::None);
+        let pending_register = signal(Option::<bool>::None);
         let user = signal(Option::<UserInfo<ClientBump>>::None);
         let connecting = signal(false);
         let generation = signal(0u64);
@@ -158,9 +173,13 @@ impl AppState {
         AppState {
             owner,
             server,
+            proxy,
             username,
             password,
             status,
+            status_error,
+            last_error,
+            pending_register,
             user,
             connecting,
             generation,
@@ -187,31 +206,66 @@ impl AppState {
     /// 提交登录或注册。
     pub(crate) fn auth_submit(self, register_: bool) {
         if self.connecting.get() {
+            self.status_error.set(false);
+            self.status
+                .set(SharedString::from("正在连接服务器，请稍候…"));
             return;
         }
         let server_text_ = self.server.get().trim().to_string();
         let username_text_ = self.username.get().trim().to_string();
         let password_text_ = self.password.get().to_string();
-        if username_text_.is_empty() || password_text_.is_empty() {
-            self.status.set(SharedString::from("请输入用户名与密码"));
+        let missing_username_ = username_text_.is_empty();
+        let missing_password_ = password_text_.is_empty();
+        if missing_username_ || missing_password_ {
+            self.status_error.set(true);
+            let message_ = match (missing_username_, missing_password_) {
+                (true, true) => "请输入用户名和密码",
+                (true, false) => "请输入用户名",
+                (false, true) => "请输入密码",
+                (false, false) => "请输入用户名和密码",
+            };
+            self.status.set(SharedString::from(message_));
             return;
         }
+        let proxy_ = match Socks5Proxy::parse(self.proxy.get().trim()) {
+            Ok(proxy_) => proxy_,
+            Err(error_) => {
+                self.status_error.set(true);
+                self.status.set(SharedString::from(error_.to_string()));
+                return;
+            }
+        };
         self.generation
             .update(|value_| *value_ = value_.wrapping_add(1u64));
         let my_generation_ = self.generation.get();
         // 重新认证前先丢弃旧连接。
         let _ = self.connection.replace(None);
         self.reset_session_();
+        self.status_error.set(false);
+        self.last_error.set(None);
+        self.pending_register.set(Some(register_));
         self.connecting.set(true);
-        self.status
-            .set(SharedString::from(format!("正在连接 {server_text_}…")));
+        let proxy_note_ = proxy_
+            .as_ref()
+            .map(|proxy_| format!("（经 SOCKS5 代理 {}:{}）", proxy_.host, proxy_.port))
+            .unwrap_or_default();
+        self.status.set(SharedString::from(format!(
+            "正在连接 {server_text_}{proxy_note_}…"
+        )));
+        let options_ = match proxy_ {
+            Some(proxy_) => StartOptions::new().socks5(proxy_),
+            None => StartOptions::new(),
+        };
 
-        let (chat_connection_, events_) = match start(server_text_) {
+        let (chat_connection_, events_) = match start_with_options(server_text_, options_) {
             Ok(pair_) => pair_,
             Err(error_) => {
                 self.connecting.set(false);
-                self.status
-                    .set(SharedString::from(format!("连接失败：{error_}")));
+                self.pending_register.set(None);
+                self.status_error.set(true);
+                let detail_ = format!("连接失败：{error_}");
+                self.last_error.set(Some(detail_.clone()));
+                self.status.set(SharedString::from(detail_));
                 return;
             }
         };
@@ -222,8 +276,10 @@ impl AppState {
         };
         if let Err(error_) = submit_result_ {
             self.connecting.set(false);
-            self.status
-                .set(SharedString::from(format!("提交认证失败：{error_}")));
+            self.pending_register.set(None);
+            self.status_error.set(true);
+            let detail_ = format!("提交认证失败：{error_}");
+            self.status.set(SharedString::from(detail_));
             return;
         }
         let _ = self.connection.replace(Some(chat_connection_));
@@ -238,6 +294,7 @@ impl AppState {
                 }
                 if self.generation.get() == my_generation_ {
                     self.connecting.set(false);
+                    self.pending_register.set(None);
                 }
             });
         });
@@ -258,16 +315,28 @@ impl AppState {
     fn handle_event_(self, event_: ClientEvent) {
         match event_ {
             ClientEvent::Connected => {
-                self.status.set(SharedString::from("已连接，正在认证…"));
+                self.status_error.set(false);
+                let action_ = match self.pending_register.get() {
+                    Some(true) => "注册",
+                    Some(false) => "登录",
+                    None => "认证",
+                };
+                self.status
+                    .set(SharedString::from(format!("已连接服务器，正在{action_}…")));
             }
             ClientEvent::Authenticated(user_) => {
                 self.connecting.set(false);
+                self.pending_register.set(None);
+                self.status_error.set(false);
+                self.last_error.set(None);
                 self.password.set(String::new());
                 self.status
                     .set(SharedString::from(format!("已登录：{}", user_.username)));
                 self.user.set(Some(user_));
             }
             ClientEvent::RoomsUpdated(list_) => {
+                self.status_error.set(false);
+                self.last_error.set(None);
                 self.rooms.set(list_);
                 let list_now_ = self.rooms.get();
                 let selected_room_now_ = self.selected_room.get();
@@ -315,6 +384,8 @@ impl AppState {
                 room_id,
                 channel_id,
             } => {
+                self.status_error.set(false);
+                self.last_error.set(None);
                 let channel_name_ = self
                     .rooms
                     .get()
@@ -341,19 +412,33 @@ impl AppState {
             }
             ClientEvent::LoggedOut => {
                 self.connecting.set(false);
+                self.pending_register.set(None);
+                self.status_error.set(false);
+                self.last_error.set(None);
                 self.reset_session_();
                 self.status.set(SharedString::from("已注销"));
             }
             ClientEvent::Error(detail_) => {
                 self.connecting.set(false);
+                self.pending_register.set(None);
+                self.status_error.set(true);
+                self.last_error.set(Some(detail_.clone()));
                 self.status
                     .set(SharedString::from(format!("错误：{detail_}")));
             }
             ClientEvent::Disconnected => {
                 self.connecting.set(false);
+                self.pending_register.set(None);
                 self.reset_session_();
                 let _ = self.connection.replace(None);
-                self.status.set(SharedString::from("连接已断开"));
+                self.status_error.set(true);
+                let last_error_ = self.last_error.get();
+                self.last_error.set(None);
+                let text_ = match last_error_ {
+                    Some(detail_) => format!("{detail_}；连接已断开"),
+                    None => String::from("连接已断开"),
+                };
+                self.status.set(SharedString::from(text_));
             }
         }
     }

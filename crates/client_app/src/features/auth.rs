@@ -4,13 +4,14 @@ use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::ui::{
-    action_button_, border_color_, main_bg_, muted_color_, radius_, sidebar_bg_, styled_input_,
-    text_color_,
+    action_button_, border_color_, error_color_, main_bg_, muted_color_, radius_, sidebar_bg_,
+    styled_input_, text_color_,
 };
 
 /// 登录与注册表单；桌面端稍宽，移动端收窄以适应手机宽度。
 pub(crate) fn auth_view_(state: AppState) -> impl IntoElement {
     let server_input_ = state.server;
+    let proxy_input_ = state.proxy;
     let username_input_ = state.username;
     let password_input_ = state.password;
     let default_server_placeholder_ = if is_desktop() {
@@ -27,6 +28,7 @@ pub(crate) fn auth_view_(state: AppState) -> impl IntoElement {
         .justify_center()
         .bg(move || main_bg_())
         .p_6()
+        .pb_keyboard()
         .gap_3()
         .child(
             text("MPTP IM")
@@ -59,17 +61,30 @@ pub(crate) fn auth_view_(state: AppState) -> impl IntoElement {
                     false,
                 ))
                 .child(
+                    text("SOCKS5 代理（可选）")
+                        .text_size(px(12.0))
+                        .text_color(move || muted_color_()),
+                )
+                .child(styled_input_(
+                    proxy_input_,
+                    "127.0.0.1:1080（留空直连）",
+                    false,
+                ))
+                .child(
                     text("用户名")
                         .text_size(px(12.0))
                         .text_color(move || muted_color_()),
                 )
-                .child(styled_input_(username_input_, "alice", false))
+                .child(styled_input_(username_input_, "请输入用户名", false))
                 .child(
                     text("密码")
                         .text_size(px(12.0))
                         .text_color(move || muted_color_()),
                 )
-                .child(styled_input_(password_input_, "至少 8 个字符", true))
+                .child(
+                    styled_input_(password_input_, "请输入密码", true)
+                        .on_submit(move |_: &str| state.auth_submit(false)),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -85,7 +100,13 @@ pub(crate) fn auth_view_(state: AppState) -> impl IntoElement {
                 .child(
                     text(move || state.status.get())
                         .text_size(px(12.0))
-                        .text_color(move || muted_color_())
+                        .text_color(move || {
+                            if state.status_error.get() {
+                                error_color_()
+                            } else {
+                                muted_color_()
+                            }
+                        })
                         .whitespace_normal(),
                 ),
         )

@@ -4,8 +4,8 @@ use nsh_core::prelude::*;
 
 use crate::state::AppState;
 use crate::ui::{
-    accent_color_, action_button_, border_color_, main_bg_, muted_color_, sidebar_bg_,
-    styled_input_, text_color_,
+    accent_color_, action_button_, border_color_, error_color_, main_bg_, muted_color_,
+    sidebar_bg_, styled_input_, text_color_,
 };
 
 /// 当前文字频道的聊天区。
@@ -63,7 +63,13 @@ pub(crate) fn chat_view_(state: AppState) -> impl IntoElement {
                 .child(
                     text(move || state.status.get())
                         .text_size(px(11.0))
-                        .text_color(move || muted_color_())
+                        .text_color(move || {
+                            if state.status_error.get() {
+                                error_color_()
+                            } else {
+                                muted_color_()
+                            }
+                        })
                         .whitespace_normal(),
                 ),
         )

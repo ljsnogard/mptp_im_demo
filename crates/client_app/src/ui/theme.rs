@@ -62,6 +62,11 @@ pub(crate) fn primary_foreground_color_() -> AdaptiveColor {
     theme().primary_foreground
 }
 
+/// 错误提示颜色。
+pub(crate) fn error_color_() -> AdaptiveColor {
+    theme().destructive
+}
+
 /// 控件圆角，统一从应用主题读取。
 pub(crate) fn radius_() -> Points {
     theme().radius
