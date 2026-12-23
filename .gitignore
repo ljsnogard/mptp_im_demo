@@ -6,3 +6,8 @@ client_app/target/
 # Android / packaging outputs
 *.apk
 *.aab
+
+# Local Turso database files
+*.db
+*.db-wal
+*.db-shm

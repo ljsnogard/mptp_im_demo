@@ -1,84 +1,135 @@
-//! 每连接 MPTP router 装配：根 404、controller 安装、类型头中间件与 Push/Call 端点。
+//! 每连接 MPTP router 装配：公开认证服务、受保护 controller、按频道的 Pull/Push 端点。
 //!
-//! `AppServices` 由调用方传入并在连接间共享（承载 [`ChatHub`](crate::room::ChatHub)）；
-//! `ConnectionServices` 每连接通过 `AppServices::new_connection_in` 新建；端点 handler、
-//! 中间件与 router 内部集合都使用 `mptp_serving` 约定的 `DefaultBump`。
+//! 装配顺序是权限边界的一部分：
+//!
+//! 1. 根 404 在 router 构造时绑定；
+//! 2. 公开的 `Call im/v1/auth`（注册/登录）在**组默认元数据之前**绑定，因此不带
+//!    `RequireAuth`；
+//! 3. 调用 `with_group_metadata(RequireAuth::new(&["user"]))` 后绑定的全部端点（account、
+//!    rooms/channels controller、频道 Pull/Push）自动继承 `RequireAuth`；
+//! 4. `AuthMiddleware` 验证 `Authorization` 头并写入 `AuthIdentity`；`RoomsController`
+//!    声明的 `TypeCheckMiddleware_` 会被追加到同一条共享管线。
 //!
 //! # `router`: per-connection MPTP router assembly
 //!
-//! `AppServices` (holding the shared `ChatHub`) is shared across connections while
-//! `ConnectionServices` is created per connection; all handlers and router collections use
-//! the `DefaultBump` allocator convention from `mptp_serving`.
+//! Public auth endpoints are bound before the router's group metadata; every endpoint bound
+//! after inherits `RequireAuth` and is guarded by `AuthMiddleware`.
 
 use std::sync::Arc;
 
-use im_protocol::{K_ROOM_MESSAGES_PATTERN, chat_push_info};
-use mptp_serving::{
-    AppServices, DefaultBump, Endpoint, MethodSet, RadixRouter, TrEndpointHandlerBumpExt,
+use abs_mm::CoreAlloc;
+use im_protocol::{
+    K_CHANNEL_EVENTS_PATTERN, K_CHANNEL_MESSAGES_PATTERN, channel_events_info,
+    channel_messages_info,
 };
-use rpc_core_v1::x_deps::{abs_mm::CoreAlloc, mm_ptr::Shared};
+use mptp_serving::auth::{AuthCredentials, AuthDecision, AuthMiddleware, SyncVerifier};
+use mptp_serving::{
+    AppServices, DefaultBump, Endpoint, MethodSet, RadixRouter, RequireAuth,
+    TrEndpointHandlerBumpExt,
+};
+use mm_ptr::Shared;
 
+use crate::auth::{hash_token_, identity_for_user_, unix_ms_};
 use crate::error::ImServerError;
-use crate::room::ChatHub;
-use crate::serving::handlers::push_endpoint_info_;
+use crate::serving::handlers::{
+    ChannelEventsHandler_, PushMessagesHandler_, channel_events_endpoint_info_,
+    channel_messages_endpoint_info_,
+};
 use crate::serving::types::{ServerCfg, request_bump_};
 use crate::serving::{
-    ChatServiceImpl, FallbackHandler_, PushMessagesHandler_, RoomEventsController, RoomsController,
+    AccountController, AuthServiceImpl, FallbackHandler_, RoomsController,
 };
+use crate::state::AppState;
 
 /// 装配一条连接的 MPTP router。
 ///
-/// 端点：
-/// - `View/Post/Drop/Head im/v1/rooms...`：`RoomsController` 宏生成的 unary 端点；
-///   它通过 `middleware = TypeCheckMiddleware_` 声明共享中间件，安装时自动挂入管线；
-/// - `Pull im/v1/rooms/{room}/events`（元信息 `RpcDataTypeInfo` = [`chat_pull_info`]）；
-/// - `Push im/v1/rooms/{room}/messages`（元信息 `RpcDataTypeInfo` = [`chat_push_info`]）。
-/// - `CALL im/v1/chat`：`ChatService` 的 Call service dispatcher。
+/// 公开端点：
+/// - `Call im/v1/auth`：注册与登录；
 ///
-/// 根 handler 回 404 无体；类型头中间件在端点 handler 之前短路 400 / 406。Pull
-/// controller 与 Call service 仍使用生成的隐藏模块 installer，房间 unary controller 使用
-/// 公开的 `TrController` 契约安装。
+/// 受保护端点（`RequireAuth` scope = `user`）：
+/// - `View/Post im/v1/account`：当前用户与注销；
+/// - `View/Post/Drop im/v1/rooms...`：房间与频道资源；
+/// - `Pull im/v1/rooms/{room_id}/channels/{channel_id}/events`：文字频道事件流；
+/// - `Push im/v1/rooms/{room_id}/channels/{channel_id}/messages`：文字频道消息发送流。
 pub(crate) fn build_router_(
     app_services_: Arc<AppServices<DefaultBump>, DefaultBump>,
+    state_: AppState,
 ) -> Result<RadixRouter<ServerCfg>, ImServerError> {
     let bump_ = request_bump_()?;
     let connection_services_ = AppServices::new_connection_in(&app_services_, bump_.clone());
     let root_: Arc<dyn TrEndpointHandlerBumpExt<ServerCfg>, DefaultBump> =
         Arc::new_in(FallbackHandler_, bump_.clone());
     let router_ = RadixRouter::<ServerCfg>::new_in(root_, connection_services_, bump_.clone());
-    let router_ = router_.with_error_hook(|err| eprintln!("[im_server] 请求处理错误：{err}"));
-    let hub_ = app_services_
-        .get::<ChatHub>()
-        .cloned()
-        .ok_or_else(|| ImServerError::router_build_("应用作用域缺少 ChatHub"))?;
-    let router_ = router_
-        .bind_endpoint(
-            Endpoint::new(
-                K_ROOM_MESSAGES_PATTERN,
-                MethodSet::PUSH,
-                Arc::new_in(PushMessagesHandler_, bump_.clone()),
-            )
-            .with_metadata(push_endpoint_info_())
-            .with_metadata(chat_push_info()),
-        )
-        .map_err(|err| ImServerError::router_build_(format!("绑定 Push 端点失败：{err:?}")))?;
-    let controller_ = Shared::new(RoomEventsController::new_(hub_.clone()), CoreAlloc);
-    let router_ = crate::serving::room_events::__rpc_controller_RoomEventsController::install_into(
+    let router_ = router_.with_error_hook(|err_| eprintln!("[im_server] 请求处理错误：{err_}"));
+
+    // 1. 公开认证服务：必须在组默认元数据之前绑定。
+    let auth_service_ = Shared::new(AuthServiceImpl::new_(state_.clone()), CoreAlloc);
+    let router_ = crate::serving::auth_service::__rpc_impl_of_AuthServiceImpl_via_AuthSvc::install_into(
         router_,
-        controller_,
+        auth_service_,
     )
-    .map_err(|err| ImServerError::router_build_(format!("安装 Pull controller 失败：{err:?}")))?;
-    let rooms_controller_ = Shared::new(RoomsController::new_(), CoreAlloc);
+    .map_err(|err_| ImServerError::router_build_(format!("安装认证服务失败：{err_:?}")))?;
+
+    // 2. 此后绑定的端点全部继承 RequireAuth。
+    let router_ = router_.with_group_metadata(RequireAuth::new(&["user"]));
+    let sessions_ = state_.sessions_.clone();
+    let verifier_ =
+        SyncVerifier::new(move |credentials_: &AuthCredentials<DefaultBump>| -> AuthDecision {
+            let Ok(token_) = core::str::from_utf8(credentials_.token()) else {
+                return AuthDecision::Invalid;
+            };
+            let token_hash_ = hash_token_(token_);
+            let now_ms_ = unix_ms_();
+            let cache_ = sessions_
+                .read()
+                .unwrap_or_else(|poisoned_| poisoned_.into_inner());
+            match cache_.verify_(&token_hash_, now_ms_) {
+                Some(user_id_) => {
+                    AuthDecision::Authenticated(identity_for_user_(user_id_))
+                }
+                None => AuthDecision::Invalid,
+            }
+        });
+    let router_ = router_.use_middleware(AuthMiddleware::new(verifier_));
+
+    // 3. 受保护的账号与房间/频道 controller。
+    let account_controller_ =
+        Shared::new(AccountController::new_(state_.clone()), CoreAlloc);
+    let router_ =
+        crate::serving::account::__rpc_controller_AccountController::install_into(
+            router_,
+            account_controller_,
+        )
+        .map_err(|err_| ImServerError::router_build_(format!("安装账号 controller 失败：{err_:?}")))?;
+    let rooms_controller_ = Shared::new(RoomsController::new_(state_.clone()), CoreAlloc);
     let router_ = <RoomsController as mptp_serving::TrController<ServerCfg>>::install_into(
         router_,
         rooms_controller_,
     )
-    .map_err(|err| ImServerError::router_build_(format!("安装房间 controller 失败：{err:?}")))?;
-    let service_ = Shared::new(ChatServiceImpl::new_(hub_), CoreAlloc);
-    let router_ =
-        crate::serving::chat_service::__rpc_impl_of_ChatServiceImpl_via_ChatSvc::install_into(
-            router_, service_,
+    .map_err(|err_| ImServerError::router_build_(format!("安装房间 controller 失败：{err_:?}")))?;
+
+    // 4. 按频道的 Pull / Push 端点。
+    let router_ = router_
+        .bind_endpoint(
+            Endpoint::new(
+                K_CHANNEL_EVENTS_PATTERN,
+                MethodSet::PULL,
+                Arc::new_in(ChannelEventsHandler_, bump_.clone()),
+            )
+            .with_metadata(channel_events_info())
+            .with_metadata(channel_events_endpoint_info_()),
         )
-        .map_err(|err| ImServerError::router_build_(format!("安装 Call service 失败：{err:?}")))?;
+        .map_err(|err_| ImServerError::router_build_(format!("绑定频道 Pull 端点失败：{err_:?}")))?;
+    let router_ = router_
+        .bind_endpoint(
+            Endpoint::new(
+                K_CHANNEL_MESSAGES_PATTERN,
+                MethodSet::PUSH,
+                Arc::new_in(PushMessagesHandler_, bump_.clone()),
+            )
+            .with_metadata(channel_messages_info())
+            .with_metadata(channel_messages_endpoint_info_()),
+        )
+        .map_err(|err_| ImServerError::router_build_(format!("绑定频道 Push 端点失败：{err_:?}")))?;
     Ok(router_)
 }

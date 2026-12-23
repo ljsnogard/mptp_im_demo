@@ -1,12 +1,14 @@
 //! 服务端统一错误类型。
 //!
-//! 所有库内错误都经由 [`ImServerError`] 向外传播；它实现 `Display` 与 `std::error::Error`，
-//! 保留底层 `std::io::Error` / `pebb_mq::PebbConfigError` 作为 `source`。
+//! 所有库内错误都经由 [`ImServerError`] 向外传播；它实现 `Display` 与
+//! `std::error::Error`，保留底层 `std::io::Error` / `pebb_mq::PebbConfigError` 作为
+//! `source`。业务 handler 的输入错误使用各自的 `TrReplyError` / `RpcError` 映射成
+//! 线上状态码，不经过本类型。
 //!
 //! # `error`: the unified server error
 //!
 //! Every library error travels as [`ImServerError`], which implements `Display` and
-//! `std::error::Error` and keeps the underlying IO / PEBB config errors as its `source`.
+//! `std::error::Error` and keeps underlying IO / PEBB / database details in its message.
 
 use core::fmt;
 
@@ -15,9 +17,9 @@ use pebb_mq::PebbConfigError;
 /// 服务端错误的内部类别；对外只暴露 [`ImServerError`] 这一种类型。
 #[derive(Debug)]
 pub(crate) enum ImServerErrorKind_ {
-    /// 监听地址文本无法解析成 `SocketAddr`。
+    /// 监听地址或路径文本非法。
     InvalidBind {
-        /// 原始地址文本。
+        /// 原始文本。
         value_: String,
     },
 
@@ -29,7 +31,7 @@ pub(crate) enum ImServerErrorKind_ {
         source_: std::io::Error,
     },
 
-    /// tokio 运行时构造失败。
+    /// 异步运行时构造失败。
     RuntimeBuild {
         /// 底层 IO 错误。
         source_: std::io::Error,
@@ -83,11 +85,23 @@ pub(crate) enum ImServerErrorKind_ {
         detail_: String,
     },
 
-    /// 房间 actor 已退出或命令通道关闭。
-    RoomClosed,
+    /// 频道 actor 已退出或命令通道关闭。
+    ChannelClosed,
 
     /// 命令回复通道被丢弃（actor 未回复）。
     ReplyChannelClosed,
+
+    /// 数据库（Turso）初始化或查询失败。
+    Database {
+        /// 诊断信息。
+        detail_: String,
+    },
+
+    /// 密码哈希 / 校验所依赖的线程池任务失败。
+    Hash {
+        /// 诊断信息。
+        detail_: String,
+    },
 }
 
 /// 服务端统一错误。
@@ -115,7 +129,7 @@ impl ImServerError {
         ImServerError { kind_ }
     }
 
-    /// 监听地址文本非法。
+    /// 监听地址等文本参数非法。
     pub(crate) fn invalid_bind_(value_: impl Into<String>) -> Self {
         Self::new_(ImServerErrorKind_::InvalidBind {
             value_: value_.into(),
@@ -130,7 +144,7 @@ impl ImServerError {
         })
     }
 
-    /// tokio 运行时构造失败。
+    /// 异步运行时构造失败。
     pub(crate) fn runtime_build_(source_: std::io::Error) -> Self {
         Self::new_(ImServerErrorKind_::RuntimeBuild { source_ })
     }
@@ -189,14 +203,28 @@ impl ImServerError {
         })
     }
 
-    /// 房间 actor 已关闭。
-    pub(crate) fn room_closed_() -> Self {
-        Self::new_(ImServerErrorKind_::RoomClosed)
+    /// 频道 actor 已关闭。
+    pub(crate) fn channel_closed_() -> Self {
+        Self::new_(ImServerErrorKind_::ChannelClosed)
     }
 
     /// 命令回复通道被丢弃。
     pub(crate) fn reply_channel_closed_() -> Self {
         Self::new_(ImServerErrorKind_::ReplyChannelClosed)
+    }
+
+    /// 数据库操作失败。
+    pub(crate) fn database_(detail_: impl Into<String>) -> Self {
+        Self::new_(ImServerErrorKind_::Database {
+            detail_: detail_.into(),
+        })
+    }
+
+    /// 哈希线程池任务失败。
+    pub(crate) fn hash_(detail_: impl Into<String>) -> Self {
+        Self::new_(ImServerErrorKind_::Hash {
+            detail_: detail_.into(),
+        })
     }
 }
 
@@ -204,13 +232,13 @@ impl fmt::Display for ImServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind_ {
             ImServerErrorKind_::InvalidBind { value_ } => {
-                write!(f, "非法监听地址：{value_}")
+                write!(f, "非法参数：{value_}")
             }
             ImServerErrorKind_::Bind { addr_, source_ } => {
                 write!(f, "绑定监听地址 {addr_} 失败：{source_}")
             }
             ImServerErrorKind_::RuntimeBuild { source_ } => {
-                write!(f, "构造 tokio 运行时失败：{source_}")
+                write!(f, "构造异步运行时失败：{source_}")
             }
             ImServerErrorKind_::RingSetup { detail_ } => {
                 write!(f, "装配传输层 ring 失败：{detail_}")
@@ -236,11 +264,17 @@ impl fmt::Display for ImServerError {
             ImServerErrorKind_::PebbRead { detail_ } => {
                 write!(f, "PEBB 读取失败：{detail_}")
             }
-            ImServerErrorKind_::RoomClosed => {
-                write!(f, "房间 actor 已关闭")
+            ImServerErrorKind_::ChannelClosed => {
+                write!(f, "频道 actor 已关闭")
             }
             ImServerErrorKind_::ReplyChannelClosed => {
-                write!(f, "房间 actor 的回复通道已关闭")
+                write!(f, "频道 actor 的回复通道已关闭")
+            }
+            ImServerErrorKind_::Database { detail_ } => {
+                write!(f, "数据库操作失败：{detail_}")
+            }
+            ImServerErrorKind_::Hash { detail_ } => {
+                write!(f, "密码哈希任务失败：{detail_}")
             }
         }
     }

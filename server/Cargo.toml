@@ -3,7 +3,7 @@ name = "im_server"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-description = "MPTP IM demo 服务端：房间广播、PEBB 中转与 MPTP 端点。"
+description = "MPTP IM 服务端：认证、房间/频道、每文字频道 PEBB 广播与 Turso 持久化。"
 
 [lib]
 name = "im_server"
@@ -15,18 +15,37 @@ path = "src/main.rs"
 
 [dependencies]
 im_protocol = { path = "../protocol" }
+# 运行时门面：默认后端 compio；业务代码只经 abs_art 取运行时能力。
+abs_art-facade = { git = "https://github.com/ljsnogard/abs_art.git" }
+compio = { version = "0.19", features = ["net", "macros", "time", "runtime", "polling"] }
+# 把 compio TCP 流接上 buffex 环；smux / MPTP 只需要环。
+buffex_compio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 abs_buff = { git = "https://github.com/ljsnogard/buffex.rs.git" }
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 pebb_mq = { git = "https://github.com/ljsnogard/buffex.rs.git" }
+abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0" }
+anylr = { git = "https://github.com/ljsnogard/anylr.rs.git", branch = "dev/0.2.0" }
+mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
+abs_async_iter = { git = "https://github.com/ljsnogard/abs_async_iter.git" }
+abs_mptp = { path = "../../mptp_rpc/crates/abs_mptp" }
+# 应用层消息队列：UI/会话/actor 命令一律走 mpmc-chan。
+mpmc_chan = { git = "https://github.com/ljsnogard/mpmc-chan.rs.git" }
+# 请求/回复的 oneshot 只用于 actor 回包，不替代 mpmc-chan 队列。
+futures = { version = "0.3" }
 rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
 rpc_svc_macro = { path = "../../mptp_rpc/crates/rpc_svc_macro" }
 mptp_serving = { path = "../../mptp_rpc/crates/mptp_serving" }
 mptp_smux = { path = "../../mptp_rpc/crates/mptp_smux" }
 smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
-buffex_tokio_adapt = { git = "https://github.com/ljsnogard/buffex.rs.git" }
-futures = { version = "0.3", default-features = false, features = ["alloc"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
+# 持久化：Turso 本地嵌入式异步 API（默认特性不依赖 tokio）。
+turso = { version = "=0.8.4", default-features = false }
+# turso 0.8.4 的传递依赖 branches ^0.4.3 会解析到 0.4.6；0.4.6 在 nightly 上调用
+# 已被移除的 core::intrinsics::abort。锁定到仍可编译的 0.4.5，待上游修复后移除。
+branches = "=0.4.5"
+# 密码哈希与不透明会话 token。
+argon2 = "0.5"
+sha2 = "0.10"
+rand = "0.9"
 
 [dev-dependencies]
-# E2E 测试用真实客户端；默认 `cargo test` 会运行真实连接广播用例。
 im_client = { path = "../client" }

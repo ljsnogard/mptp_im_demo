@@ -1,173 +1,183 @@
-//! 房间资源的 unary controller：View / Post / Drop / Head 与多来源参数绑定。
+//! 房间与频道资源 controller：`im/v1/rooms...`。
 //!
-//! 这个 controller 是 Tier 1 宏能力的服务端验收面：
+//! 端点：
 //!
-//! - `View im/v1/rooms` 与 `View im/v1/rooms/{room_id}` 验证无 body 与 path 参数；
-//! - `Post im/v1/rooms` 验证请求体绑定与错误状态映射；
-//! - `Drop im/v1/rooms/{room_id}` 验证 path 参数与无体回复；
-//! - `Head im/v1/rooms/{room_id}` 验证 path + header 参数、显式 Head 无体回复；
-//! - `middleware = TypeCheckMiddleware_` 验证 controller 安装时自动装配共享中间件。
+//! - `View im/v1/rooms` / `View im/v1/rooms/{room_id}`：列房间与读取房间摘要；
+//! - `Post im/v1/rooms`：创建房间（自动加入创建者并生成默认文字/语音频道）；
+//! - `Post im/v1/rooms/join`：加入房间；
+//! - `Drop im/v1/rooms/{room_id}/members/me`：离开房间；
+//! - `View im/v1/rooms/{room_id}/channels`：列频道；
+//! - `Post im/v1/rooms/{room_id}/channels`：创建文字或语音频道（仅房间成员）。
 //!
-//! 当前 demo 只维护默认房间 `general`（id = 1）；创建其它房间与删除默认房间会返回明确
-//! 业务错误，而不是伪造成功。消息广播仍由 `RoomEventsController` 的 Pull 流承担。
+//! 写操作都经数据库 actor，成功后再由 actor 更新内存目录；读操作直接读目录缓存。
 //!
-//! # `rooms`: unary controller for the room resource
-//!
-//! The controller exercises the Tier 1 macro: path/header/body binding, explicit `Head`/
-//! `Drop` no-body replies, error mapping and controller-installed middleware. Only the
-//! default room exists, so unsupported mutations return explicit business errors.
+//! # `rooms`: room and channel resource controller
 
-use im_protocol::{K_DEFAULT_ROOM, RoomInfo, RoomList};
-use rpc_core_v1::{serving::TrReplyError, x_deps::abs_mptp::spec::Status};
+use im_protocol::{
+    ChannelInfo, ChannelList, CreateChannel, CreateRoom, JoinRoom, K_MAX_CHANNEL_NAME_BYTES,
+    K_MAX_ROOM_NAME_BYTES, RoomInfo, RoomList, validate_space_name,
+};
+use mptp_serving::AuthIdentity;
 use rpc_svc_macro::rpc;
 
-use super::TypeCheckMiddleware_;
+use super::{ApiError, TypeCheckMiddleware_};
+use crate::auth::user_id_from_identity_;
+use crate::state::AppState;
 
-/// 房间资源 controller。
-pub(crate) struct RoomsController;
+/// 房间与频道 controller。
+pub(crate) struct RoomsController {
+    /// 共享状态。
+    state_: AppState,
+}
 
 impl RoomsController {
-    /// 构造一个房间 controller（当前无连接级状态）。
-    pub(crate) fn new_() -> Self {
-        RoomsController
+    /// 用共享状态构造 controller。
+    pub(crate) fn new_(state_: AppState) -> Self {
+        RoomsController { state_: state_ }
+    }
+
+    /// 从认证身份解析用户标识。
+    fn caller_id_(&self, caller_: &AuthIdentity) -> Result<u64, ApiError> {
+        user_id_from_identity_(caller_)
+            .ok_or_else(|| ApiError::Unauthorized("认证主体非法".to_string()))
     }
 }
 
-/// 房间端点的业务错误。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum RoomError {
-    /// 资源不存在（404）。
-    NotFound(String),
-
-    /// 请求与当前状态冲突（409）。
-    Conflict(String),
-
-    /// 请求输入非法（400）。
-    BadRequest(String),
-
-    /// 当前 demo 明确不支持的写操作（501）。
-    Unsupported(String),
-}
-
-impl TrReplyError for RoomError {
-    fn status(&self) -> Status {
-        match self {
-            RoomError::NotFound(_) => Status::NotFound,
-            RoomError::Conflict(_) => Status::new(409u16),
-            RoomError::BadRequest(_) => Status::BadRequest,
-            RoomError::Unsupported(_) => Status::NotImplemented,
-        }
-    }
-
-    fn message(&self) -> String {
-        match self {
-            RoomError::NotFound(message)
-            | RoomError::Conflict(message)
-            | RoomError::BadRequest(message)
-            | RoomError::Unsupported(message) => message.clone(),
-        }
-    }
-}
-
-/// 默认房间的摘要。
-fn default_room_info_() -> RoomInfo {
-    RoomInfo {
-        id: 1u64,
-        name: K_DEFAULT_ROOM.to_string(),
-        message_count: 0u64,
-    }
-}
-
-/// 房间 controller：共享中间件由 `middleware = TypeCheckMiddleware_` 声明。
 #[rpc(controller = "im/v1/rooms", middleware = TypeCheckMiddleware_)]
 impl RoomsController {
-    /// `View im/v1/rooms`：列出当前可见房间。
+    /// `View im/v1/rooms`：列出全部房间及其频道。
     #[rpc(view = ".")]
-    async fn list_rooms(&self) -> Result<RoomList, RoomError> {
+    async fn list_rooms(
+        &self,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<RoomList, ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        let directory_ = self
+            .state_
+            .directory_
+            .read()
+            .unwrap_or_else(|poisoned_| poisoned_.into_inner());
         Ok(RoomList {
-            rooms: vec![default_room_info_()],
+            rooms: directory_.rooms_for_(user_id_),
         })
     }
 
-    /// `View im/v1/rooms/{room_id}`：按 path 参数查询房间摘要。
-    #[rpc(view = "{room_id}")]
-    async fn get_room(&self, room_id: u64) -> Result<RoomInfo, RoomError> {
-        if room_id == 1u64 {
-            Ok(default_room_info_())
-        } else {
-            Err(RoomError::NotFound(format!("未知房间：{room_id}")))
-        }
-    }
-
-    /// `Post im/v1/rooms`：`"."` 表示 controller 基础路径本身；当前 demo 只支持默认房间。
-    ///
-    /// 这里不在协议端定义 `CreateRoom` 之类的请求 DTO：name 直接作为方法参数从 body
-    /// 读取，宏把参数来源与业务方法绑定起来。
+    /// `Post im/v1/rooms`：创建房间并自动生成默认文字/语音频道。
     #[rpc(post = ".")]
-    async fn create_room(&self, #[rpc(from = "body")] name: String) -> Result<RoomInfo, RoomError> {
-        if name == K_DEFAULT_ROOM {
-            Err(RoomError::Conflict("默认房间已存在".to_string()))
-        } else {
-            Err(RoomError::Unsupported(format!(
-                "当前 demo 只支持默认房间 `{K_DEFAULT_ROOM}`"
-            )))
-        }
+    async fn create_room(
+        &self,
+        #[rpc(from = "body")] body: CreateRoom,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<RoomInfo, ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        let name_ = body.name.trim().to_string();
+        validate_space_name(&name_, K_MAX_ROOM_NAME_BYTES)
+            .map_err(|message_| ApiError::BadRequest(message_.to_string()))?;
+        self.state_.db_.create_room_(name_, user_id_).await.map_err(ApiError::from)
     }
 
-    /// `Drop im/v1/rooms/{room_id}`：删除房间；默认房间与未知房间都拒绝。
-    #[rpc(drop = "{room_id}")]
-    async fn delete_room(&self, room_id: u64) -> Result<(), RoomError> {
-        if room_id == 1u64 {
-            Err(RoomError::Conflict("不能删除默认房间".to_string()))
-        } else {
-            Err(RoomError::NotFound(format!("未知房间：{room_id}")))
-        }
-    }
-
-    /// `Head im/v1/rooms/{room_id}`：显式 Head；header 参数必须是 `ok`。
-    #[rpc(head = "{room_id}")]
-    async fn head_room(
+    /// `View im/v1/rooms/{room_id}`：读取一个房间的摘要。
+    #[rpc(view = "{room_id}")]
+    async fn get_room(
         &self,
         room_id: u64,
-        #[rpc(param = "x-room-probe", from = "header")] probe: String,
-    ) -> Result<(), RoomError> {
-        if probe != "ok" {
-            return Err(RoomError::BadRequest("x-room-probe 必须为 ok".to_string()));
-        }
-        if room_id == 1u64 {
-            Ok(())
-        } else {
-            Err(RoomError::NotFound(format!("未知房间：{room_id}")))
-        }
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<RoomInfo, ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        let directory_ = self
+            .state_
+            .directory_
+            .read()
+            .unwrap_or_else(|poisoned_| poisoned_.into_inner());
+        directory_
+            .room_info_(room_id, user_id_)
+            .ok_or_else(|| ApiError::NotFound(format!("未知房间：{room_id}")))
     }
-}
 
-#[cfg(test)]
-mod tests_ {
-    use super::*;
+    /// `Post im/v1/rooms/join`：加入指定房间。
+    #[rpc(post = "join")]
+    async fn join_room(
+        &self,
+        #[rpc(from = "body")] body: JoinRoom,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<RoomInfo, ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        self.state_
+            .db_
+            .join_room_(user_id_, body.room_id)
+            .await
+            .map_err(ApiError::from)
+    }
 
-    /// 测试房间错误映射到稳定的响应状态与消息。
-    /// Test that room errors map to stable response statuses and messages.
-    ///
-    /// - 手段：分别构造四类 `RoomError`，读取 `TrReplyError::status` 与 `message`。
-    /// - 判断：状态分别为 404 / 409 / 400 / 501，消息保留原文。
-    ///
-    /// - Means: build each `RoomError` variant and read `TrReplyError::status`/`message`.
-    /// - Verdict: statuses are 404/409/400/501 and messages stay intact.
-    #[test]
-    fn room_error_mapping_() {
-        let not_found = RoomError::NotFound("missing".to_string());
-        assert_eq!(TrReplyError::status(&not_found), Status::NotFound);
-        assert_eq!(TrReplyError::message(&not_found), "missing");
+    /// `Drop im/v1/rooms/{room_id}/members/me`：离开房间。
+    #[rpc(drop = "{room_id}/members/me")]
+    async fn leave_room(
+        &self,
+        room_id: u64,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<(), ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        self.state_
+            .db_
+            .leave_room_(user_id_, room_id)
+            .await
+            .map_err(ApiError::from)
+    }
 
-        let conflict = RoomError::Conflict("conflict".to_string());
-        assert_eq!(TrReplyError::status(&conflict), Status::new(409u16));
-        assert_eq!(TrReplyError::message(&conflict), "conflict");
+    /// `View im/v1/rooms/{room_id}/channels`：列出一个房间的频道。
+    #[rpc(view = "{room_id}/channels")]
+    async fn list_channels(
+        &self,
+        room_id: u64,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<ChannelList, ApiError> {
+        let _user_id_ = self.caller_id_(&caller)?;
+        let directory_ = self
+            .state_
+            .directory_
+            .read()
+            .unwrap_or_else(|poisoned_| poisoned_.into_inner());
+        if !directory_.has_room_(room_id) {
+            return Err(ApiError::NotFound(format!("未知房间：{room_id}")));
+        }
+        Ok(ChannelList {
+            channels: directory_.channels_for_(room_id),
+        })
+    }
 
-        let bad = RoomError::BadRequest("bad".to_string());
-        assert_eq!(TrReplyError::status(&bad), Status::BadRequest);
-
-        let unsupported = RoomError::Unsupported("unsupported".to_string());
-        assert_eq!(TrReplyError::status(&unsupported), Status::NotImplemented);
+    /// `Post im/v1/rooms/{room_id}/channels`：在已加入的房间内创建频道。
+    #[rpc(post = "{room_id}/channels")]
+    async fn create_channel(
+        &self,
+        room_id: u64,
+        #[rpc(from = "body")] body: CreateChannel,
+        #[rpc(from = "parts")] caller: AuthIdentity,
+    ) -> Result<ChannelInfo, ApiError> {
+        let user_id_ = self.caller_id_(&caller)?;
+        let (room_exists_, is_member_) = {
+            let directory_ = self
+                .state_
+                .directory_
+                .read()
+                .unwrap_or_else(|poisoned_| poisoned_.into_inner());
+            (
+                directory_.has_room_(room_id),
+                directory_.is_member_(room_id, user_id_),
+            )
+        };
+        if !room_exists_ {
+            return Err(ApiError::NotFound(format!("未知房间：{room_id}")));
+        }
+        if !is_member_ {
+            return Err(ApiError::Forbidden("尚未加入该房间".to_string()));
+        }
+        let name_ = body.name.trim().to_string();
+        validate_space_name(&name_, K_MAX_CHANNEL_NAME_BYTES)
+            .map_err(|message_| ApiError::BadRequest(message_.to_string()))?;
+        self.state_
+            .db_
+            .create_channel_(room_id, name_, body.kind)
+            .await
+            .map_err(ApiError::from)
     }
 }

@@ -1,22 +1,25 @@
 //! 面向 UI 的连接句柄、事件句柄与 [`start`] 入口。
 
+use core::fmt;
 use std::net::SocketAddr;
 
-use tokio::sync::mpsc;
+use im_protocol::ChannelKind;
 
 use crate::{
     error_::{SendError, StartError},
-    event_::ClientEvent,
+    queue_::{CommandReceiver, CommandSender, EventReceiver, EventSender, command_channel_,
+        event_channel_},
     worker_::{Command, worker_main_},
 };
 
-/// 一条正在进行的聊天连接，UI 通过它发送文本消息。
+/// 一条正在进行的 IM 连接，UI 通过它提交认证、房间/频道与消息操作。
 ///
 /// 句柄内部持后台连接线程的命令通道发送端；[`Drop`] 时会发送关闭命令，后台线程据此
-/// 结束 Pull 流、释放 smux 连接并退出线程。释放后 [`ChatConnection::send_text`]
-/// 返回 [`SendError::Closed`]。
+/// 中止当前频道的 Pull/Push 任务、释放 smux 连接并退出线程。释放后各方法返回
+/// [`SendError::Closed`]。
 ///
-/// 该类型不实现 `Clone`：释放它即代表关闭连接。
+/// 所有方法都是非阻塞的：命令成功入队即返回，结果或错误通过 [`ChatEvents`] 事件异步
+/// 通知 UI。
 ///
 /// # Examples
 ///
@@ -24,127 +27,158 @@ use crate::{
 /// use im_client::start;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let (connection, events) = start("127.0.0.1:7777".to_string(), "alice".to_string())?;
-/// connection.send_text("hello")?;
-/// // 离开作用域时 `connection` 被释放，后台连接随之关闭。
+/// let (connection, events) = start("127.0.0.1:7777".to_string())?;
+/// connection.login("alice", "password123")?;
 /// # let _ = (connection, events);
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug)]
 pub struct ChatConnection {
     /// 后台连接线程的命令通道发送端。
-    command_tx_: mpsc::UnboundedSender<Command>,
+    command_tx_: CommandSender,
+}
+
+impl fmt::Debug for ChatConnection {
+    fn fmt(&self, f_: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f_.debug_struct("ChatConnection").finish_non_exhaustive()
+    }
 }
 
 impl ChatConnection {
-    /// 发送一条文本消息。
+    /// 提交一个命令；队列满返回 [`SendError::Busy`]，线程退出返回 [`SendError::Closed`]。
+    fn submit_(&self, command_: Command) -> Result<(), SendError> {
+        self.command_tx_.try_send(command_).map_err(|error_| match error_ {
+            mpmc_chan::TrySendError::Full(_) => SendError::Busy,
+            mpmc_chan::TrySendError::Closed(_) => SendError::Closed,
+        })
+    }
+
+    /// 注册新用户并自动登录。
+    pub fn register(&self, username: impl Into<String>, password: impl Into<String>) -> Result<(), SendError> {
+        self.submit_(Command::Register {
+            username_: username.into(),
+            password_: password.into(),
+        })
+    }
+
+    /// 用用户名与密码登录。
+    pub fn login(&self, username: impl Into<String>, password: impl Into<String>) -> Result<(), SendError> {
+        self.submit_(Command::Login {
+            username_: username.into(),
+            password_: password.into(),
+        })
+    }
+
+    /// 注销当前用户（撤销该用户的全部会话）。
+    pub fn logout(&self) -> Result<(), SendError> {
+        self.submit_(Command::Logout)
+    }
+
+    /// 请求刷新房间列表。
+    pub fn list_rooms(&self) -> Result<(), SendError> {
+        self.submit_(Command::ListRooms)
+    }
+
+    /// 创建房间（自动生成默认文字/语音频道并加入）。
+    pub fn create_room(&self, name: impl Into<String>) -> Result<(), SendError> {
+        self.submit_(Command::CreateRoom { name_: name.into() })
+    }
+
+    /// 加入房间。
+    pub fn join_room(&self, room_id: u64) -> Result<(), SendError> {
+        self.submit_(Command::JoinRoom { room_id_: room_id })
+    }
+
+    /// 离开房间。
+    pub fn leave_room(&self, room_id: u64) -> Result<(), SendError> {
+        self.submit_(Command::LeaveRoom { room_id_: room_id })
+    }
+
+    /// 在房间内创建频道（文字或语音）。
+    pub fn create_channel(
+        &self,
+        room_id: u64,
+        name: impl Into<String>,
+        kind: ChannelKind,
+    ) -> Result<(), SendError> {
+        self.submit_(Command::CreateChannel {
+            room_id_: room_id,
+            name_: name.into(),
+            kind_: kind,
+        })
+    }
+
+    /// 监听一个文字频道（会自动停止上一个被监听的频道）。
     ///
-    /// 消息被排入命令通道后立即返回；后台线程会补齐昵称、构造 [`ChatPost`] 并通过
-    /// `ChatService` 的 `ClientProxy` 发起一次 `CALL /im/v1/chat`。服务端写入房间后，
-    /// 发送者自己的客户端也会从 Pull 流收到这条消息。
-    ///
-    /// [`ChatPost`]: im_protocol::ChatPost
-    ///
-    /// # Errors
-    ///
-    /// - [`SendError::Closed`]：后台连接线程已退出，命令通道关闭。
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use im_client::start;
-    ///
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let (connection, events) = start("127.0.0.1:7777".to_string(), "alice".to_string())?;
-    /// connection.send_text("hello")?;
-    /// # let _ = (connection, events);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn send_text(&self, text: impl Into<String>) -> Result<(), SendError> {
-        self.command_tx_
-            .send(Command::SendText(text.into()))
-            .map_err(|_error| SendError::Closed)
+    /// 后台为该频道打开一条 `Pull` 事件流与一条 `Push` 发送流；成功时发出
+    /// [`crate::ClientEvent::ChannelSubscribed`]。
+    pub fn watch_channel(&self, room_id: u64, channel_id: u64) -> Result<(), SendError> {
+        self.submit_(Command::WatchChannel {
+            room_id_: room_id,
+            channel_id_: channel_id,
+        })
+    }
+
+    /// 取消监听当前文字频道（不会影响服务端广播给其它订阅者）。
+    pub fn unwatch_channel(&self) -> Result<(), SendError> {
+        self.submit_(Command::UnwatchChannel)
+    }
+
+    /// 向当前被监听的文字频道发送一条消息。
+    pub fn send_message(&self, text: impl Into<String>) -> Result<(), SendError> {
+        self.submit_(Command::SendMessage { text_: text.into() })
     }
 }
 
 impl Drop for ChatConnection {
     fn drop(&mut self) {
-        // 先发关闭命令（后台线程会处理完已排队的消息再退出）；即使发送失败，随后字段
-        // 被丢弃也会关闭通道，后台线程同样会结束。
-        let _ = self.command_tx_.send(Command::Shutdown);
+        // 先发关闭命令（后台线程会收尾并退出）；即使队列满或发送失败，随后字段被丢弃
+        // 也会关闭命令通道，后台线程同样会结束。
+        let _ = self.command_tx_.try_send(Command::Shutdown);
     }
 }
 
 /// 一条连接对应的事件接收端。
 ///
-/// 它只是 `tokio::sync::mpsc::UnboundedReceiver<ClientEvent>` 的薄包装：UI 通过
-/// [`ChatEvents::into_receiver`] 或 [`ChatEvents::receiver`] 取出接收端，在自己的任务里
-/// `.recv().await`。接收端与具体执行器无关，可直接在 `nsh` 的 `spawn` 任务中驱动。
-///
-/// 当后台连接线程退出且所有事件都被读完后，`recv().await` 返回 `None`。
+/// 它包装 `mpmc_chan::Receiver<ClientEvent>`：UI 通过 [`ChatEvents::into_receiver`] 或
+/// [`ChatEvents::receiver`] 取出接收端，在自己的任务里 `.recv_async().await`。接收端与
+/// 具体执行器无关，可直接在 `nsh` 的 `spawn` 任务中驱动。
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use im_client::{ClientEvent, start};
+/// use im_client::start;
 ///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let (connection, events) = start("127.0.0.1:7777".to_string(), "alice".to_string())?;
-/// let mut receiver = events.into_receiver();
-/// # let _ = (connection, &mut receiver, ClientEvent::Connected);
+/// # async fn ui_task() -> Result<(), Box<dyn std::error::Error>> {
+/// let (connection, events) = start("127.0.0.1:7777".to_string())?;
+/// let receiver = events.into_receiver();
+/// let _ = receiver.recv_async().await;
+/// # let _ = connection;
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug)]
 pub struct ChatEvents {
     /// 事件通道接收端。
-    event_rx_: mpsc::UnboundedReceiver<ClientEvent>,
+    event_rx_: EventReceiver,
+}
+
+impl fmt::Debug for ChatEvents {
+    fn fmt(&self, f_: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f_.debug_struct("ChatEvents").finish_non_exhaustive()
+    }
 }
 
 impl ChatEvents {
-    /// 取出底层 `tokio::sync::mpsc::UnboundedReceiver<ClientEvent>`。
+    /// 取出底层 `mpmc_chan::Receiver<ClientEvent>`。
     ///
-    /// UI 在自己的任务里循环 `receiver.recv().await` 即可；通道关闭后返回 `None`。
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use im_client::{ClientEvent, start};
-    ///
-    /// # async fn ui_task() -> Result<(), Box<dyn std::error::Error>> {
-    /// let (connection, events) = start("127.0.0.1:7777".to_string(), "alice".to_string())?;
-    /// let mut receiver = events.into_receiver();
-    /// while let Some(event) = receiver.recv().await {
-    ///     if let ClientEvent::Message(message) = event {
-    ///         println!("{}: {}", message.sender, message.text);
-    ///     }
-    /// }
-    /// # let _ = connection;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn into_receiver(self) -> mpsc::UnboundedReceiver<ClientEvent> {
+    /// UI 在自己的任务里循环 `receiver.recv_async().await` 即可；通道关闭后返回
+    /// `RecvError::Closed`。
+    pub fn into_receiver(self) -> EventReceiver {
         self.event_rx_
     }
 
     /// 借用底层事件接收端，便于在保留 [`ChatEvents`] 所有权时驱动接收。
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use im_client::start;
-    ///
-    /// # async fn ui_task() -> Result<(), Box<dyn std::error::Error>> {
-    /// let (connection, mut events) = start("127.0.0.1:7777".to_string(), "alice".to_string())?;
-    /// let receiver = events.receiver();
-    /// let _ = receiver.recv().await;
-    /// # let _ = connection;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn receiver(&mut self) -> &mut mpsc::UnboundedReceiver<ClientEvent> {
+    pub fn receiver(&mut self) -> &mut EventReceiver {
         &mut self.event_rx_
     }
 }
@@ -152,42 +186,37 @@ impl ChatEvents {
 /// 启动一个 IM 客户端连接。
 ///
 /// 本函数只做参数校验并启动后台连接线程，不阻塞等待网络：返回的 [`ChatEvents`] 会依次
-/// 收到 [`ClientEvent::Connected`]、消息事件、错误与 [`ClientEvent::Disconnected`]。
-/// 服务器地址支持 `host:port` 与 `[ipv6]:port` 两种写法；昵称去掉首尾空白后作为
-/// [`ChatPost`](im_protocol::ChatPost) 的 `sender` 发送。
+/// 收到 [`crate::ClientEvent::Connected`]、认证/房间/消息事件、错误与
+/// [`crate::ClientEvent::Disconnected`]。建连后需要由 UI 调用 [`ChatConnection::login`]
+/// 或 [`ChatConnection::register`] 完成认证。
 ///
 /// # Errors
 ///
 /// - [`StartError::InvalidServer`]：服务器地址为空或格式不合法；
-/// - [`StartError::InvalidNickname`]：昵称为空；
 /// - [`StartError::SpawnFailed`]：后台连接线程创建失败。
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use im_client::{start, ClientEvent};
+/// use im_client::{ClientEvent, start};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let (connection, events) = start("10.0.2.2:7777".to_string(), "android".to_string())?;
-/// let mut receiver = events.into_receiver();
-/// connection.send_text("hello")?;
-/// # let _ = (connection, &mut receiver, ClientEvent::Connected);
+/// let (connection, events) = start("10.0.2.2:7777".to_string())?;
+/// let receiver = events.into_receiver();
+/// connection.login("alice", "password123")?;
+/// # let _ = (receiver, ClientEvent::Connected);
 /// # Ok(())
 /// # }
 /// ```
-pub fn start(server: String, nickname: String) -> Result<(ChatConnection, ChatEvents), StartError> {
+pub fn start(server: String) -> Result<(ChatConnection, ChatEvents), StartError> {
     let server = validate_server_(server)?;
-    let nickname = nickname.trim().to_string();
-    if nickname.is_empty() {
-        return Err(StartError::InvalidNickname);
-    }
 
-    let (command_tx, command_rx) = mpsc::unbounded_channel();
-    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let (command_tx, command_rx): (CommandSender, CommandReceiver) = command_channel_();
+    let (event_tx, event_rx): (EventSender, EventReceiver) = event_channel_();
 
     std::thread::Builder::new()
         .name("im-client".to_string())
-        .spawn(move || worker_main_(server, nickname, command_rx, event_tx))
+        .spawn(move || worker_main_(server, command_rx, event_tx))
         .map_err(|error| StartError::SpawnFailed(error.to_string()))?;
 
     Ok((
@@ -209,7 +238,6 @@ fn validate_server_(server: String) -> Result<String, StartError> {
     if trimmed.parse::<SocketAddr>().is_ok() {
         return Ok(trimmed.to_string());
     }
-    // 主机名 + 端口：IPv4 / 方括号 IPv6 字面量已在上面处理，这里按最后一个 `:` 拆分。
     let Some((host, port)) = trimmed.rsplit_once(':') else {
         return Err(StartError::InvalidServer(format!(
             "地址 {trimmed:?} 缺少端口，应形如 host:port"
@@ -232,6 +260,8 @@ fn validate_server_(server: String) -> Result<String, StartError> {
 mod tests_ {
     use std::time::Duration;
 
+    use abs_art_facade::default_rt_;
+
     use super::*;
 
     /// 测试服务器地址校验接受常见写法并拒绝明显非法的输入。
@@ -242,8 +272,8 @@ mod tests_ {
     ///   端口为 0 / 非数字 / 越界的输入返回 `InvalidServer`。
     ///
     /// - Means: feed valid and invalid addresses to `validate_server_`.
-    /// - Verdict: `10.0.2.2:7777`, `localhost:7777` and `[::1]:7777` are accepted; empty,
-    ///   port-less, zero, non-numeric and out-of-range ports yield `InvalidServer`.
+    /// - Verdict: valid forms are accepted; empty, port-less, zero, non-numeric and
+    ///   out-of-range ports yield `InvalidServer`.
     #[test]
     fn validate_server_accepts_and_rejects_() {
         for valid in [
@@ -275,105 +305,119 @@ mod tests_ {
         }
     }
 
-    /// 测试 `start` 对非法参数同步报错且不启动后台线程。
-    /// Test that `start` reports invalid arguments synchronously without spawning a worker.
-    ///
-    /// - 手段：以空地址或空昵称调用 `start`。
-    /// - 判断：分别返回 `StartError::InvalidServer` / `StartError::InvalidNickname`。
-    ///
-    /// - Means: call `start` with an empty server or an empty nickname.
-    /// - Verdict: it returns `StartError::InvalidServer` / `StartError::InvalidNickname`.
-    #[test]
-    fn start_validates_arguments_() {
-        let error = start(String::new(), "alice".to_string()).expect_err("空地址应失败");
-        assert!(matches!(error, StartError::InvalidServer(_)));
-
-        let error =
-            start("127.0.0.1:7777".to_string(), "   ".to_string()).expect_err("空昵称应失败");
-        assert!(matches!(error, StartError::InvalidNickname));
-    }
-
-    /// 测试连接失败的服务器时客户端按顺序发出 Error 与 Disconnected，且后台线程随后退出。
+    /// 测试连接不可达服务器时客户端按顺序发出 Error 与 Disconnected，且后台线程随后退出。
     /// Test that an unreachable server yields Error then Disconnected and the worker exits.
     ///
-    /// - 手段：先绑定一个临时端口再释放，随后用该端口调用 `start`；在 tokio 测试运行时中
-    ///   读取事件通道。
-    /// - 判断：收到 `Error` 后收到 `Disconnected`；随后 `send_text` 最终返回 `SendError::Closed`。
+    /// - 手段：先绑定一个临时端口再释放，随后用该端口调用 `start`；在 compio 测试运行时中
+    ///   等待事件通道。
+    /// - 判断：收到 `Error` 后收到 `Disconnected`；随后连接句柄上的操作最终返回
+    ///   `SendError::Closed`。
     ///
-    /// - Means: bind and release an ephemeral port, call `start` with it, and read the event
-    ///   channel from a tokio test runtime.
-    /// - Verdict: `Error` is followed by `Disconnected`; `send_text` eventually returns
-    ///   `SendError::Closed`.
-    #[tokio::test]
+    /// - Means: bind and release an ephemeral port, call `start` with it, then read the
+    ///   event channel from a compio test runtime.
+    /// - Verdict: `Error` is followed by `Disconnected`; a later operation eventually
+    ///   returns `SendError::Closed`.
+    #[compio::test]
     async fn unreachable_server_reports_error_then_disconnected_() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定临时端口");
-        let addr = listener.local_addr().expect("读取临时端口");
-        drop(listener);
+        let listener_ = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定临时端口");
+        let addr_ = listener_.local_addr().expect("读取临时端口");
+        drop(listener_);
 
-        let (connection, events) =
-            start(addr.to_string(), "alice".to_string()).expect("合法地址应能启动后台线程");
-        let mut receiver = events.into_receiver();
+        let (connection_, events_) =
+            start(addr_.to_string()).expect("合法地址应能启动后台线程");
+        let receiver_ = events_.into_receiver();
 
-        let error = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
-            .await
-            .expect("等待 Error 超时")
-            .expect("事件通道不应提前关闭");
+        let error_ = abs_art_facade::TrTime::timeout(
+            &default_rt_(),
+            Duration::from_secs(10u64),
+            async { receiver_.recv_async().await },
+        )
+        .await
+        .expect("等待 Error 超时")
+        .expect("事件通道不应提前关闭");
         assert!(
-            matches!(&error, ClientEvent::Error(detail) if !detail.is_empty()),
-            "首个事件应为 Error：{error:?}"
+            matches!(&error_, crate::ClientEvent::Error(detail_) if !detail_.is_empty()),
+            "首个事件应为 Error：{error_:?}"
         );
 
-        let disconnected = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
-            .await
-            .expect("等待 Disconnected 超时")
-            .expect("事件通道不应提前关闭");
-        assert_eq!(disconnected, ClientEvent::Disconnected);
+        let disconnected_ = abs_art_facade::TrTime::timeout(
+            &default_rt_(),
+            Duration::from_secs(10u64),
+            async { receiver_.recv_async().await },
+        )
+        .await
+        .expect("等待 Disconnected 超时")
+        .expect("事件通道不应提前关闭");
+        assert_eq!(disconnected_, crate::ClientEvent::Disconnected);
 
         // 后台线程在发出 Disconnected 后退出并丢弃命令接收端；轮询等待通道关闭。
-        let mut closed = false;
+        let mut closed_ = false;
         for _ in 0..100u32 {
-            if connection.send_text("hello") == Err(SendError::Closed) {
-                closed = true;
+            if connection_.list_rooms() == Err(SendError::Closed) {
+                closed_ = true;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            abs_art_facade::TrDelay::delay(&default_rt_(), Duration::from_millis(20u64)).await;
         }
-        assert!(closed, "后台线程退出后 send_text 应返回 Closed");
+        assert!(closed_, "后台线程退出后提交操作应返回 Closed");
     }
 
-    /// 测试释放 `ChatConnection` 会关闭命令通道，且对已关闭句柄发送返回 `Closed`。
-    /// Test that dropping `ChatConnection` closes the command channel and later sends fail.
+    /// 测试释放 `ChatConnection` 会关闭事件通道。
+    /// Test that dropping `ChatConnection` closes the event channel.
     ///
-    /// - 手段：以不可达端口启动客户端，收到 `Disconnected` 后释放连接句柄；再等待后台线程退出，
-    ///   通过一个仅保留发送端的内部通道验证关闭行为。
-    /// - 判断：`ChatConnection` 释放后不再有可用连接；`ChatConnection` 的关闭命令让后台线程退出。
+    /// - 手段：以不可达端口启动客户端，收到 `Disconnected` 后释放连接句柄，继续读取事件。
+    /// - 判断：事件通道最终返回 `Closed`（`recv_async` 报错）。
     ///
-    /// - Means: start against an unreachable port, receive `Disconnected`, then drop the
-    ///   connection handle and verify the worker exits promptly.
-    /// - Verdict: dropping the handle ends the worker and its event channel.
-    #[tokio::test]
+    /// - Means: start against an unreachable port, receive `Disconnected`, drop the
+    ///   connection handle and keep reading the event channel.
+    /// - Verdict: the event channel eventually reports `Closed`.
+    #[compio::test]
     async fn drop_connection_closes_event_channel_() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定临时端口");
-        let addr = listener.local_addr().expect("读取临时端口");
-        drop(listener);
+        let listener_ = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定临时端口");
+        let addr_ = listener_.local_addr().expect("读取临时端口");
+        drop(listener_);
 
-        let (connection, events) =
-            start(addr.to_string(), "alice".to_string()).expect("合法地址应能启动后台线程");
-        let mut receiver = events.into_receiver();
-        let _ = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
-            .await
-            .expect("等待 Error 超时")
-            .expect("事件通道不应提前关闭");
-        let _ = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
-            .await
-            .expect("等待 Disconnected 超时")
-            .expect("事件通道不应提前关闭");
+        let (connection_, events_) =
+            start(addr_.to_string()).expect("合法地址应能启动后台线程");
+        let receiver_ = events_.into_receiver();
+        let _ = abs_art_facade::TrTime::timeout(
+            &default_rt_(),
+            Duration::from_secs(10u64),
+            async { receiver_.recv_async().await },
+        )
+        .await
+        .expect("等待 Error 超时");
+        let _ = abs_art_facade::TrTime::timeout(
+            &default_rt_(),
+            Duration::from_secs(10u64),
+            async { receiver_.recv_async().await },
+        )
+        .await
+        .expect("等待 Disconnected 超时");
 
-        drop(connection);
+        drop(connection_);
 
-        let tail = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
-            .await
-            .expect("等待事件通道关闭超时");
-        assert_eq!(tail, None, "后台线程退出后事件通道应关闭");
+        let tail_ = abs_art_facade::TrTime::timeout(
+            &default_rt_(),
+            Duration::from_secs(10u64),
+            async { receiver_.recv_async().await },
+        )
+        .await
+        .expect("等待事件通道关闭超时");
+        assert!(tail_.is_err(), "后台线程退出后事件通道应关闭");
+    }
+
+    /// 测试 `start` 对非法地址同步报错且不启动后台线程。
+    /// Test that `start` reports an invalid address synchronously without spawning a worker.
+    ///
+    /// - 手段：以空地址调用 `start`。
+    /// - 判断：返回 `StartError::InvalidServer`。
+    ///
+    /// - Means: call `start` with an empty address.
+    /// - Verdict: it returns `StartError::InvalidServer`.
+    #[test]
+    fn start_validates_arguments_() {
+        let error = start(String::new()).expect_err("空地址应失败");
+        assert!(matches!(error, StartError::InvalidServer(_)));
     }
 }
