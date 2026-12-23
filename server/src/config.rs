@@ -10,8 +10,7 @@
 //! both can be overridden by command-line arguments or environment variables, with the
 //! command line winning.
 
-use core::fmt;
-use core::time::Duration;
+use core::{fmt, time::Duration};
 use std::net::SocketAddr;
 
 use pebb_mq::PageSize;
@@ -267,13 +266,7 @@ mod tests_ {
     #[test]
     fn bind_and_db_argument_forms_() {
         let a = ServerConfig::from_args_and_env_(
-            [
-                "im_server",
-                "--bind",
-                "127.0.0.1:9001",
-                "--db",
-                ":memory:",
-            ],
+            ["im_server", "--bind", "127.0.0.1:9001", "--db", ":memory:"],
             None,
             None,
         )
@@ -290,8 +283,9 @@ mod tests_ {
         assert_eq!(b.bind_addr().to_string(), "127.0.0.1:9002");
         assert_eq!(b.db_path(), "/tmp/im.db");
 
-        let c = ServerConfig::from_args_and_env_(["im_server"], Some("127.0.0.1:9003"), Some("x.db"))
-            .expect("环境变量形式应成功");
+        let c =
+            ServerConfig::from_args_and_env_(["im_server"], Some("127.0.0.1:9003"), Some("x.db"))
+                .expect("环境变量形式应成功");
         assert_eq!(c.bind_addr().to_string(), "127.0.0.1:9003");
         assert_eq!(c.db_path(), "x.db");
     }
@@ -307,13 +301,7 @@ mod tests_ {
     #[test]
     fn argument_precedence_and_invalid_() {
         let config = ServerConfig::from_args_and_env_(
-            [
-                "im_server",
-                "--bind",
-                "127.0.0.1:9100",
-                "--db",
-                "a.db",
-            ],
+            ["im_server", "--bind", "127.0.0.1:9100", "--db", "a.db"],
             Some("127.0.0.1:9200"),
             Some("b.db"),
         )
@@ -321,8 +309,9 @@ mod tests_ {
         assert_eq!(config.bind_addr().to_string(), "127.0.0.1:9100");
         assert_eq!(config.db_path(), "a.db");
 
-        let err = ServerConfig::from_args_and_env_(["im_server", "--bind", "not-an-addr"], None, None)
-            .expect_err("非法地址应报错");
+        let err =
+            ServerConfig::from_args_and_env_(["im_server", "--bind", "not-an-addr"], None, None)
+                .expect_err("非法地址应报错");
         assert!(err.to_string().contains("not-an-addr"));
 
         let missing = ServerConfig::from_args_and_env_(["im_server", "--bind"], None, None)

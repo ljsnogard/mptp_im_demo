@@ -17,8 +17,7 @@
 //! `mpmc-chan` queue and spawns one Pull reader task plus one Push writer task for the
 //! currently watched text channel.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use abs_art_facade::{self, TrJoinHandle, TrLocalScope, TrTime, default_rt_};
 use abs_async_iter::{TrAsyncIterator, TrFlux};
@@ -30,20 +29,21 @@ use cantok_rs::CancellationSource;
 use compio::net::TcpStream;
 use im_protocol::{
     Ack, AuthService, AuthSvc, ChannelEvent, ChannelKind, ChannelPost, CreateChannel, CreateRoom,
-    JoinRoom, K_JOIN_ROOM_LOCATION, K_LOGOUT_LOCATION, K_ROOMS_LOCATION, RoomList, RoomInfo,
+    JoinRoom, K_JOIN_ROOM_LOCATION, K_LOGOUT_LOCATION, K_ROOMS_LOCATION, RoomInfo, RoomList,
     SessionInfo, channel_events_info, channel_events_location, channel_messages_info,
-    channel_messages_location, room_channels_location, room_leave_location,
-    validate_message_text,
+    channel_messages_location, room_channels_location, room_leave_location, validate_message_text,
 };
-use mpmc_chan::RecvError;
 use mm_ptr::Shared;
+use mpmc_chan::RecvError;
 use mptp_smux::client::{MptpClient, RequestSuffixStream, config::ChannelRx};
 use rpc_core_v1::client::{
     PluggableMptpClient, TrRpcClientExt, call_endpoint_no_body_with_headers_async,
     call_endpoint_with_owned_location_async, open_pull_async, open_push_async,
 };
-use rpc_core_v1::messaging::RpcResult;
-use rpc_core_v1::stream::{StreamError, TypedJustFlux, TypedSlotFlux};
+use rpc_core_v1::{
+    messaging::RpcResult,
+    stream::{StreamError, TypedJustFlux, TypedSlotFlux},
+};
 use smux_core::{
     connection::{DefaultConnCfg, MuxConnection},
     flow_ctrl::DefaultPolicy,
@@ -194,11 +194,7 @@ fn stop_watched_(watched_: &mut Option<Watched_>) {
 }
 
 /// 后台连接线程入口：构建 compio 运行时并驱动异步 worker 直到结束。
-pub(crate) fn worker_main_(
-    server: String,
-    command_rx: CommandReceiver,
-    event_tx: EventSender,
-) {
+pub(crate) fn worker_main_(server: String, command_rx: CommandReceiver, event_tx: EventSender) {
     let runtime_ = match compio::runtime::Runtime::new() {
         Ok(runtime_) => runtime_,
         Err(error_) => {
@@ -224,11 +220,7 @@ async fn send_event_(sender_: &EventSender, event_: ClientEvent) -> bool {
 }
 
 /// 异步 worker：建连 → 处理命令 → 收尾。
-async fn worker_async_(
-    server_: String,
-    command_rx_: CommandReceiver,
-    event_tx_: EventSender,
-) {
+async fn worker_async_(server_: String, command_rx_: CommandReceiver, event_tx_: EventSender) {
     let token_handle_ = TokenHandle::new_();
     let client_ = match connect_(&server_, token_handle_.clone()).await {
         Ok(client_) => client_,
@@ -255,7 +247,10 @@ async fn worker_async_(
             Err(_) => break 'commands,
         };
         match command_ {
-            Command::Register { username_, password_ } => {
+            Command::Register {
+                username_,
+                password_,
+            } => {
                 let result_ = proxy_
                     .register(username_.clone(), password_.clone())
                     .may_cancel_with(NonCancellableToken::new())
@@ -283,7 +278,10 @@ async fn worker_async_(
                     }
                 }
             }
-            Command::Login { username_, password_ } => {
+            Command::Login {
+                username_,
+                password_,
+            } => {
                 let result_ = proxy_
                     .login(username_.clone(), password_.clone())
                     .may_cancel_with(NonCancellableToken::new())
@@ -325,8 +323,7 @@ async fn worker_async_(
                         stop_watched_(&mut watched_);
                         token_handle_.set_token_(None);
                         if !send_event_(&event_tx_, ClientEvent::LoggedOut).await
-                            || !send_event_(&event_tx_, ClientEvent::RoomsUpdated(Vec::new()))
-                                .await
+                            || !send_event_(&event_tx_, ClientEvent::RoomsUpdated(Vec::new())).await
                         {
                             break 'commands;
                         }
@@ -345,7 +342,9 @@ async fn worker_async_(
             }
             Command::CreateRoom { name_ } => {
                 let location_ = K_ROOMS_LOCATION.to_string();
-                let body_ = CreateRoom { name: name_.clone() };
+                let body_ = CreateRoom {
+                    name: name_.clone(),
+                };
                 let result_ = call_endpoint_with_owned_location_async::<_, _, _, RoomInfo>(
                     &client_,
                     AccessMethod::Post,
@@ -405,7 +404,8 @@ async fn worker_async_(
                     None,
                 )
                 .may_cancel_with(NonCancellableToken::new());
-                let result_ = match with_timeout_(async move { result_.await }, "离开房间").await {
+                let result_ = match with_timeout_(async move { result_.await }, "离开房间").await
+                {
                     Ok(_ack_) => Ok(()),
                     Err(detail_) => Err(detail_),
                 };
@@ -432,12 +432,12 @@ async fn worker_async_(
                     name: name_.clone(),
                     kind: kind_,
                 };
-                let result_ = call_endpoint_with_owned_location_async::<_, _, _, im_protocol::ChannelInfo>(
-                    &client_,
-                    AccessMethod::Post,
-                    location_,
-                    body_,
-                )
+                let result_ = call_endpoint_with_owned_location_async::<
+                    _,
+                    _,
+                    _,
+                    im_protocol::ChannelInfo,
+                >(&client_, AccessMethod::Post, location_, body_)
                 .may_cancel_with(NonCancellableToken::new());
                 match with_timeout_(async move { result_.await }, "创建频道").await {
                     Ok(_channel_) => {
@@ -456,12 +456,9 @@ async fn worker_async_(
                 room_id_,
                 channel_id_,
             } => {
-                if watched_
-                    .as_ref()
-                    .is_some_and(|watched_| {
-                        watched_.room_id_ == room_id_ && watched_.channel_id_ == channel_id_
-                    })
-                {
+                if watched_.as_ref().is_some_and(|watched_| {
+                    watched_.room_id_ == room_id_ && watched_.channel_id_ == channel_id_
+                }) {
                     continue;
                 }
                 stop_watched_(&mut watched_);
@@ -492,12 +489,7 @@ async fn worker_async_(
             }
             Command::SendMessage { text_ } => {
                 if let Err(message_) = validate_message_text(&text_) {
-                    if !send_event_(
-                        &event_tx_,
-                        ClientEvent::Error(message_.to_string()),
-                    )
-                    .await
-                    {
+                    if !send_event_(&event_tx_, ClientEvent::Error(message_.to_string())).await {
                         break 'commands;
                     }
                     continue;
@@ -561,23 +553,19 @@ where
     match TrTime::timeout(&runtime_, K_OPEN_TIMEOUT, future_).await {
         Ok(Ok(value_)) => Ok(value_),
         Ok(Err(error_)) => Err(format!("{label_}失败：{error_}")),
-        Err(_) => Err(format!(
-            "{label_}超时（{} 秒）",
-            K_OPEN_TIMEOUT.as_secs()
-        )),
+        Err(_) => Err(format!("{label_}超时（{} 秒）", K_OPEN_TIMEOUT.as_secs())),
     }
 }
 
 /// 列出房间并发送 `RoomsUpdated` 事件。
 async fn refresh_rooms_(client_: &ImClient, event_tx_: &EventSender) -> bool {
-    let result_ =
-        call_endpoint_with_owned_location_async::<_, _, _, RoomList>(
-            client_,
-            AccessMethod::View,
-            K_ROOMS_LOCATION.to_string(),
-            (),
-        )
-        .may_cancel_with(NonCancellableToken::new());
+    let result_ = call_endpoint_with_owned_location_async::<_, _, _, RoomList>(
+        client_,
+        AccessMethod::View,
+        K_ROOMS_LOCATION.to_string(),
+        (),
+    )
+    .may_cancel_with(NonCancellableToken::new());
     match with_timeout_(async move { result_.await }, "刷新房间列表").await {
         Ok(list_) => send_event_(event_tx_, ClientEvent::RoomsUpdated(list_.rooms)).await,
         Err(detail_) => send_event_(event_tx_, ClientEvent::Error(detail_)).await,
@@ -600,17 +588,10 @@ async fn watch_channel_(
     let cancel_ = Arc::new(CancellationSource::new());
     let runtime_ = default_rt_();
     let scope_ = runtime_.local_scope();
-    let pull_handle_ = scope_.spawn_local(pull_loop_(
-        pull_flux_,
-        event_tx_.clone(),
-        cancel_.clone(),
-    ));
+    let pull_handle_ =
+        scope_.spawn_local(pull_loop_(pull_flux_, event_tx_.clone(), cancel_.clone()));
     pull_handle_.detach();
-    let push_handle_ = scope_.spawn_local(push_loop_(
-        push_flux_,
-        send_rx_,
-        event_tx_.clone(),
-    ));
+    let push_handle_ = scope_.spawn_local(push_loop_(push_flux_, send_rx_, event_tx_.clone()));
     push_handle_.detach();
     Ok(Watched_ {
         room_id_,
@@ -665,11 +646,7 @@ async fn open_push_(client_: &ImClient, location_: &str) -> Result<PushFlux, Str
 }
 
 /// Pull 读任务：过滤 `Ping`，把消息转发成 UI 事件。
-async fn pull_loop_(
-    mut flux_: PullFlux,
-    event_tx_: EventSender,
-    cancel_: Arc<CancellationSource>,
-) {
+async fn pull_loop_(mut flux_: PullFlux, event_tx_: EventSender, cancel_: Arc<CancellationSource>) {
     let mut items_ = flux_.pull_async().await;
     loop {
         match items_
@@ -701,11 +678,7 @@ async fn pull_loop_(
 }
 
 /// Push 写任务：把文本逐条写入请求 suffix；收到关闭时半关闭并等待回复。
-async fn push_loop_(
-    mut flux_: PushFlux,
-    texts_: OutboundReceiver,
-    event_tx_: EventSender,
-) {
+async fn push_loop_(mut flux_: PushFlux, texts_: OutboundReceiver, event_tx_: EventSender) {
     let mut slots_ = flux_.pull_async().await;
     loop {
         match texts_.recv_async().await {
@@ -721,10 +694,7 @@ async fn push_loop_(
                         break;
                     }
                 };
-                if let Err(error_) = slot_
-                    .set_async(ChannelPost { text: text_ })
-                    .await
-                {
+                if let Err(error_) = slot_.set_async(ChannelPost { text: text_ }).await {
                     let _ = send_event_(
                         &event_tx_,
                         ClientEvent::Error(format!("发送消息失败：{error_}")),
@@ -773,17 +743,16 @@ async fn connect_(server_: &str, token_handle_: TokenHandle) -> Result<ImClient,
             .invite_async(&opts_, AcceptAllEntries)
             .await
     };
-    let delivery_ =
-        match TrTime::timeout(&runtime_, K_HANDSHAKE_TIMEOUT, handshake_future_).await {
-            Ok(Ok(delivery_)) => delivery_,
-            Ok(Err(error_)) => return Err(format!("smux 握手失败：{error_}")),
-            Err(_) => {
-                return Err(format!(
-                    "smux 握手超时（{} 秒）",
-                    K_HANDSHAKE_TIMEOUT.as_secs()
-                ));
-            }
-        };
+    let delivery_ = match TrTime::timeout(&runtime_, K_HANDSHAKE_TIMEOUT, handshake_future_).await {
+        Ok(Ok(delivery_)) => delivery_,
+        Ok(Err(error_)) => return Err(format!("smux 握手失败：{error_}")),
+        Err(_) => {
+            return Err(format!(
+                "smux 握手超时（{} 秒）",
+                K_HANDSHAKE_TIMEOUT.as_secs()
+            ));
+        }
+    };
     let runtime_value_ = default_rt_();
     let (delivery_, conn_cfg_) = DefaultConnCfg::<
         ClientTx,

@@ -9,8 +9,10 @@
 //! Turso is the source of truth. The cache is loaded at startup and updated by the
 //! database actor after each successful write; hot request paths only read this cache.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::RwLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::RwLock,
+};
 
 use im_protocol::{ChannelInfo, ChannelKind, RoomInfo, UserInfo};
 
@@ -127,14 +129,17 @@ impl Directory {
                 kind_,
             },
         );
-        self.room_channels_.entry(room_id_).or_default().push(channel_id_);
+        self.room_channels_
+            .entry(room_id_)
+            .or_default()
+            .push(channel_id_);
     }
 
     /// 同一房间内频道名是否已存在。
     pub(crate) fn channel_name_exists_(&self, room_id_: u64, name_: &str) -> bool {
-        self.channels_.values().any(|record_| {
-            record_.room_id_ == room_id_ && record_.name_ == name_
-        })
+        self.channels_
+            .values()
+            .any(|record_| record_.room_id_ == room_id_ && record_.name_ == name_)
     }
 
     /// 查询频道信息。
@@ -162,10 +167,7 @@ impl Directory {
 
     /// 加入房间的成员关系是否已存在。
     pub(crate) fn add_member_(&mut self, room_id_: u64, user_id_: u64) {
-        self.members_
-            .entry(room_id_)
-            .or_default()
-            .insert(user_id_);
+        self.members_.entry(room_id_).or_default().insert(user_id_);
     }
 
     /// 删除成员关系。

@@ -15,8 +15,7 @@ use mptp_serving::AuthIdentity;
 use rpc_svc_macro::rpc;
 
 use super::ApiError;
-use crate::auth::user_id_from_identity_;
-use crate::state::AppState;
+use crate::{auth::user_id_from_identity_, state::AppState};
 
 /// 账号 controller。
 pub(crate) struct AccountController {
@@ -53,16 +52,10 @@ impl AccountController {
 
     /// `Post im/v1/account/logout`：撤销当前用户的全部会话。
     #[rpc(post = "logout")]
-    async fn logout(
-        &self,
-        #[rpc(from = "parts")] caller: AuthIdentity,
-    ) -> Result<Ack, ApiError> {
+    async fn logout(&self, #[rpc(from = "parts")] caller: AuthIdentity) -> Result<Ack, ApiError> {
         let user_id_ = user_id_from_identity_(&caller)
             .ok_or_else(|| ApiError::Unauthorized("认证主体非法".to_string()))?;
-        self.state_
-            .db_
-            .revoke_user_sessions_(user_id_)
-            .await?;
+        self.state_.db_.revoke_user_sessions_(user_id_).await?;
         Ok(Ack { ok: true })
     }
 }

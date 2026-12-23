@@ -21,8 +21,7 @@ use mptp_serving::AuthIdentity;
 use rpc_svc_macro::rpc;
 
 use super::{ApiError, TypeCheckMiddleware_};
-use crate::auth::user_id_from_identity_;
-use crate::state::AppState;
+use crate::{auth::user_id_from_identity_, state::AppState};
 
 /// 房间与频道 controller。
 pub(crate) struct RoomsController {
@@ -73,7 +72,11 @@ impl RoomsController {
         let name_ = body.name.trim().to_string();
         validate_space_name(&name_, K_MAX_ROOM_NAME_BYTES)
             .map_err(|message_| ApiError::BadRequest(message_.to_string()))?;
-        self.state_.db_.create_room_(name_, user_id_).await.map_err(ApiError::from)
+        self.state_
+            .db_
+            .create_room_(name_, user_id_)
+            .await
+            .map_err(ApiError::from)
     }
 
     /// `View im/v1/rooms/{room_id}`：读取一个房间的摘要。

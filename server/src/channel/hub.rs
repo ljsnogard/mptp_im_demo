@@ -10,19 +10,21 @@
 //! channel's command sender; the PEBB actors are local tasks created on first use.
 
 use core::time::Duration;
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
 
 use abs_art_facade::{TrJoinHandle, TrLocalScope};
 use futures::channel::oneshot;
 use im_protocol::{ChannelPost, ChatMessage};
 use mpmc_chan::{MpmcBuf, MpmcChan};
 
-use crate::channel::{
-    ChannelActor, ChannelCommand, ChannelCommandSender, ChannelSubscription,
+use crate::{
+    channel::{ChannelActor, ChannelCommand, ChannelCommandSender, ChannelSubscription},
+    config::K_CHANNEL_COMMAND_CAP,
+    error::ImServerError,
 };
-use crate::config::K_CHANNEL_COMMAND_CAP;
-use crate::error::ImServerError;
 
 /// 按频道标识索引的命令发送端表。
 #[derive(Clone)]
@@ -68,12 +70,7 @@ impl ChannelHub {
         let buffer_: MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP> = MpmcBuf::new();
         let (sender_, receiver_) =
             MpmcChan::<ChannelCommand, K_CHANNEL_COMMAND_CAP, _, _>::new(buffer_);
-        let actor_ = ChannelActor::new_(
-            receiver_,
-            room_id_,
-            channel_id_,
-            self.ping_interval_,
-        )?;
+        let actor_ = ChannelActor::new_(receiver_, room_id_, channel_id_, self.ping_interval_)?;
         let runtime_ = abs_art_facade::default_rt_();
         let scope_ = runtime_.local_scope();
         scope_.spawn_local(actor_.run_async_()).detach();

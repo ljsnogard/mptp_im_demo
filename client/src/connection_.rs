@@ -7,8 +7,10 @@ use im_protocol::ChannelKind;
 
 use crate::{
     error_::{SendError, StartError},
-    queue_::{CommandReceiver, CommandSender, EventReceiver, EventSender, command_channel_,
-        event_channel_},
+    queue_::{
+        CommandReceiver, CommandSender, EventReceiver, EventSender, command_channel_,
+        event_channel_,
+    },
     worker_::{Command, worker_main_},
 };
 
@@ -47,14 +49,20 @@ impl fmt::Debug for ChatConnection {
 impl ChatConnection {
     /// 提交一个命令；队列满返回 [`SendError::Busy`]，线程退出返回 [`SendError::Closed`]。
     fn submit_(&self, command_: Command) -> Result<(), SendError> {
-        self.command_tx_.try_send(command_).map_err(|error_| match error_ {
-            mpmc_chan::TrySendError::Full(_) => SendError::Busy,
-            mpmc_chan::TrySendError::Closed(_) => SendError::Closed,
-        })
+        self.command_tx_
+            .try_send(command_)
+            .map_err(|error_| match error_ {
+                mpmc_chan::TrySendError::Full(_) => SendError::Busy,
+                mpmc_chan::TrySendError::Closed(_) => SendError::Closed,
+            })
     }
 
     /// 注册新用户并自动登录。
-    pub fn register(&self, username: impl Into<String>, password: impl Into<String>) -> Result<(), SendError> {
+    pub fn register(
+        &self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<(), SendError> {
         self.submit_(Command::Register {
             username_: username.into(),
             password_: password.into(),
@@ -62,7 +70,11 @@ impl ChatConnection {
     }
 
     /// 用用户名与密码登录。
-    pub fn login(&self, username: impl Into<String>, password: impl Into<String>) -> Result<(), SendError> {
+    pub fn login(
+        &self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<(), SendError> {
         self.submit_(Command::Login {
             username_: username.into(),
             password_: password.into(),
@@ -323,31 +335,28 @@ mod tests_ {
         let addr_ = listener_.local_addr().expect("读取临时端口");
         drop(listener_);
 
-        let (connection_, events_) =
-            start(addr_.to_string()).expect("合法地址应能启动后台线程");
+        let (connection_, events_) = start(addr_.to_string()).expect("合法地址应能启动后台线程");
         let receiver_ = events_.into_receiver();
 
-        let error_ = abs_art_facade::TrTime::timeout(
-            &default_rt_(),
-            Duration::from_secs(10u64),
-            async { receiver_.recv_async().await },
-        )
-        .await
-        .expect("等待 Error 超时")
-        .expect("事件通道不应提前关闭");
+        let error_ =
+            abs_art_facade::TrTime::timeout(&default_rt_(), Duration::from_secs(10u64), async {
+                receiver_.recv_async().await
+            })
+            .await
+            .expect("等待 Error 超时")
+            .expect("事件通道不应提前关闭");
         assert!(
             matches!(&error_, crate::ClientEvent::Error(detail_) if !detail_.is_empty()),
             "首个事件应为 Error：{error_:?}"
         );
 
-        let disconnected_ = abs_art_facade::TrTime::timeout(
-            &default_rt_(),
-            Duration::from_secs(10u64),
-            async { receiver_.recv_async().await },
-        )
-        .await
-        .expect("等待 Disconnected 超时")
-        .expect("事件通道不应提前关闭");
+        let disconnected_ =
+            abs_art_facade::TrTime::timeout(&default_rt_(), Duration::from_secs(10u64), async {
+                receiver_.recv_async().await
+            })
+            .await
+            .expect("等待 Disconnected 超时")
+            .expect("事件通道不应提前关闭");
         assert_eq!(disconnected_, crate::ClientEvent::Disconnected);
 
         // 后台线程在发出 Disconnected 后退出并丢弃命令接收端；轮询等待通道关闭。
@@ -377,33 +386,29 @@ mod tests_ {
         let addr_ = listener_.local_addr().expect("读取临时端口");
         drop(listener_);
 
-        let (connection_, events_) =
-            start(addr_.to_string()).expect("合法地址应能启动后台线程");
+        let (connection_, events_) = start(addr_.to_string()).expect("合法地址应能启动后台线程");
         let receiver_ = events_.into_receiver();
-        let _ = abs_art_facade::TrTime::timeout(
-            &default_rt_(),
-            Duration::from_secs(10u64),
-            async { receiver_.recv_async().await },
-        )
-        .await
-        .expect("等待 Error 超时");
-        let _ = abs_art_facade::TrTime::timeout(
-            &default_rt_(),
-            Duration::from_secs(10u64),
-            async { receiver_.recv_async().await },
-        )
-        .await
-        .expect("等待 Disconnected 超时");
+        let _ =
+            abs_art_facade::TrTime::timeout(&default_rt_(), Duration::from_secs(10u64), async {
+                receiver_.recv_async().await
+            })
+            .await
+            .expect("等待 Error 超时");
+        let _ =
+            abs_art_facade::TrTime::timeout(&default_rt_(), Duration::from_secs(10u64), async {
+                receiver_.recv_async().await
+            })
+            .await
+            .expect("等待 Disconnected 超时");
 
         drop(connection_);
 
-        let tail_ = abs_art_facade::TrTime::timeout(
-            &default_rt_(),
-            Duration::from_secs(10u64),
-            async { receiver_.recv_async().await },
-        )
-        .await
-        .expect("等待事件通道关闭超时");
+        let tail_ =
+            abs_art_facade::TrTime::timeout(&default_rt_(), Duration::from_secs(10u64), async {
+                receiver_.recv_async().await
+            })
+            .await
+            .expect("等待事件通道关闭超时");
         assert!(tail_.is_err(), "后台线程退出后事件通道应关闭");
     }
 

@@ -75,8 +75,7 @@ pub const K_ROOMS_LOCATION: &str = "/im/v1/rooms";
 pub const K_JOIN_ROOM_LOCATION: &str = "/im/v1/rooms/join";
 
 /// 频道消息 `Push` 端点使用的路由模式（无首尾 `/`）。
-pub const K_CHANNEL_MESSAGES_PATTERN: &str =
-    "im/v1/rooms/{room_id}/channels/{channel_id}/messages";
+pub const K_CHANNEL_MESSAGES_PATTERN: &str = "im/v1/rooms/{room_id}/channels/{channel_id}/messages";
 
 /// 频道事件 `Pull` 端点使用的路由模式（无首尾 `/`）。
 pub const K_CHANNEL_EVENTS_PATTERN: &str = "im/v1/rooms/{room_id}/channels/{channel_id}/events";

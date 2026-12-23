@@ -86,7 +86,10 @@ mod tests_ {
     /// - Verdict: statuses are 400/401/403/404/409/501/500 and the DB conflict maps to 409.
     #[test]
     fn error_mapping_() {
-        assert_eq!(TrReplyError::status(&ApiError::BadRequest("x".into())), Status::BadRequest);
+        assert_eq!(
+            TrReplyError::status(&ApiError::BadRequest("x".into())),
+            Status::BadRequest
+        );
         assert_eq!(
             TrReplyError::status(&ApiError::Unauthorized("x".into())),
             Status::Unauthorized
@@ -95,8 +98,14 @@ mod tests_ {
             TrReplyError::status(&ApiError::Forbidden("x".into())),
             Status::Forbidden
         );
-        assert_eq!(TrReplyError::status(&ApiError::NotFound("x".into())), Status::NotFound);
-        assert_eq!(TrReplyError::status(&ApiError::Conflict("x".into())), Status::new(409u16));
+        assert_eq!(
+            TrReplyError::status(&ApiError::NotFound("x".into())),
+            Status::NotFound
+        );
+        assert_eq!(
+            TrReplyError::status(&ApiError::Conflict("x".into())),
+            Status::new(409u16)
+        );
         assert_eq!(
             TrReplyError::status(&ApiError::Internal("x".into())),
             Status::InternalServerError

@@ -22,24 +22,28 @@ use im_protocol::{
     K_CHANNEL_EVENTS_PATTERN, K_CHANNEL_MESSAGES_PATTERN, channel_events_info,
     channel_messages_info,
 };
+use mm_ptr::Shared;
 use mptp_serving::auth::{AuthCredentials, AuthDecision, AuthMiddleware, SyncVerifier};
 use mptp_serving::{
     AppServices, DefaultBump, Endpoint, MethodSet, RadixRouter, RequireAuth,
     TrEndpointHandlerBumpExt,
 };
-use mm_ptr::Shared;
 
-use crate::auth::{hash_token_, identity_for_user_, unix_ms_};
-use crate::error::ImServerError;
 use crate::serving::handlers::{
     ChannelEventsHandler_, PushMessagesHandler_, channel_events_endpoint_info_,
     channel_messages_endpoint_info_,
 };
-use crate::serving::types::{ServerCfg, request_bump_};
-use crate::serving::{
-    AccountController, AuthServiceImpl, FallbackHandler_, RoomsController,
+use crate::{
+    auth::{hash_token_, identity_for_user_, unix_ms_},
+    error::ImServerError,
 };
-use crate::state::AppState;
+use crate::{
+    serving::{
+        AccountController, AuthServiceImpl, FallbackHandler_, RoomsController,
+        types::{ServerCfg, request_bump_},
+    },
+    state::AppState,
+};
 
 /// 装配一条连接的 MPTP router。
 ///
@@ -64,17 +68,18 @@ pub(crate) fn build_router_(
 
     // 1. 公开认证服务：必须在组默认元数据之前绑定。
     let auth_service_ = Shared::new(AuthServiceImpl::new_(state_.clone()), CoreAlloc);
-    let router_ = crate::serving::auth_service::__rpc_impl_of_AuthServiceImpl_via_AuthSvc::install_into(
-        router_,
-        auth_service_,
-    )
-    .map_err(|err_| ImServerError::router_build_(format!("安装认证服务失败：{err_:?}")))?;
+    let router_ =
+        crate::serving::auth_service::__rpc_impl_of_AuthServiceImpl_via_AuthSvc::install_into(
+            router_,
+            auth_service_,
+        )
+        .map_err(|err_| ImServerError::router_build_(format!("安装认证服务失败：{err_:?}")))?;
 
     // 2. 此后绑定的端点全部继承 RequireAuth。
     let router_ = router_.with_group_metadata(RequireAuth::new(&["user"]));
     let sessions_ = state_.sessions_.clone();
-    let verifier_ =
-        SyncVerifier::new(move |credentials_: &AuthCredentials<DefaultBump>| -> AuthDecision {
+    let verifier_ = SyncVerifier::new(
+        move |credentials_: &AuthCredentials<DefaultBump>| -> AuthDecision {
             let Ok(token_) = core::str::from_utf8(credentials_.token()) else {
                 return AuthDecision::Invalid;
             };
@@ -84,23 +89,20 @@ pub(crate) fn build_router_(
                 .read()
                 .unwrap_or_else(|poisoned_| poisoned_.into_inner());
             match cache_.verify_(&token_hash_, now_ms_) {
-                Some(user_id_) => {
-                    AuthDecision::Authenticated(identity_for_user_(user_id_))
-                }
+                Some(user_id_) => AuthDecision::Authenticated(identity_for_user_(user_id_)),
                 None => AuthDecision::Invalid,
             }
-        });
+        },
+    );
     let router_ = router_.use_middleware(AuthMiddleware::new(verifier_));
 
     // 3. 受保护的账号与房间/频道 controller。
-    let account_controller_ =
-        Shared::new(AccountController::new_(state_.clone()), CoreAlloc);
-    let router_ =
-        crate::serving::account::__rpc_controller_AccountController::install_into(
-            router_,
-            account_controller_,
-        )
-        .map_err(|err_| ImServerError::router_build_(format!("安装账号 controller 失败：{err_:?}")))?;
+    let account_controller_ = Shared::new(AccountController::new_(state_.clone()), CoreAlloc);
+    let router_ = crate::serving::account::__rpc_controller_AccountController::install_into(
+        router_,
+        account_controller_,
+    )
+    .map_err(|err_| ImServerError::router_build_(format!("安装账号 controller 失败：{err_:?}")))?;
     let rooms_controller_ = Shared::new(RoomsController::new_(state_.clone()), CoreAlloc);
     let router_ = <RoomsController as mptp_serving::TrController<ServerCfg>>::install_into(
         router_,
@@ -119,7 +121,9 @@ pub(crate) fn build_router_(
             .with_metadata(channel_events_info())
             .with_metadata(channel_events_endpoint_info_()),
         )
-        .map_err(|err_| ImServerError::router_build_(format!("绑定频道 Pull 端点失败：{err_:?}")))?;
+        .map_err(|err_| {
+            ImServerError::router_build_(format!("绑定频道 Pull 端点失败：{err_:?}"))
+        })?;
     let router_ = router_
         .bind_endpoint(
             Endpoint::new(
@@ -130,6 +134,8 @@ pub(crate) fn build_router_(
             .with_metadata(channel_messages_info())
             .with_metadata(channel_messages_endpoint_info_()),
         )
-        .map_err(|err_| ImServerError::router_build_(format!("绑定频道 Push 端点失败：{err_:?}")))?;
+        .map_err(|err_| {
+            ImServerError::router_build_(format!("绑定频道 Push 端点失败：{err_:?}"))
+        })?;
     Ok(router_)
 }

@@ -10,8 +10,10 @@
 //! opaque session tokens. The auth middleware verifies against an in-memory session cache
 //! kept in sync by the database actor.
 
-use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use argon2::{
     Argon2,

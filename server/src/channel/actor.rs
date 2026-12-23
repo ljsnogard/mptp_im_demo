@@ -16,8 +16,7 @@
 //! Each text channel owns its own PEBB. The actor is the only writer and hands every Pull
 //! subscriber an independent reader cloned from a base reader kept at the tail.
 
-use core::mem::MaybeUninit;
-use core::time::Duration;
+use core::{mem::MaybeUninit, time::Duration};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use abs_buff::{
@@ -29,8 +28,8 @@ use abs_mm::CoreAlloc;
 use anylr::some_of::SomeLR;
 use futures::channel::oneshot;
 use im_protocol::{ChannelEvent, ChannelPost, ChatMessage};
-use mpmc_chan::{DefaultConfig, MpmcBuf, Receiver, Sender};
 use mm_ptr::Shared;
+use mpmc_chan::{DefaultConfig, MpmcBuf, Receiver, Sender};
 use pebb_mq::{
     Blackhole, Pebb, PebbConfig, PebbConsumerError, PebbReader, PebbSegmRef, PebbWriter,
 };
@@ -43,16 +42,13 @@ use crate::error::ImServerError;
 
 /// 频道 PEBB 的共享所有者：`Shared` + `CoreAlloc` 满足 `PebbReader` 克隆与
 /// `TryClone` 约定，避免无理由使用 `Arc`。
-pub(crate) type ChannelPebbShared =
-    Shared<Pebb<ChannelEvent, Blackhole, CoreAlloc>, CoreAlloc>;
+pub(crate) type ChannelPebbShared = Shared<Pebb<ChannelEvent, Blackhole, CoreAlloc>, CoreAlloc>;
 
 /// 频道 PEBB 写端类型（actor 独占）。
-pub(crate) type ChannelWriter =
-    PebbWriter<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
+pub(crate) type ChannelWriter = PebbWriter<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
 
 /// 频道 PEBB 读端类型（base reader 与每个订阅者各一份）。
-pub(crate) type ChannelReader =
-    PebbReader<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
+pub(crate) type ChannelReader = PebbReader<ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
 
 /// PEBB 读段类型。
 type ChannelSegmRef<'a> = PebbSegmRef<'a, ChannelPebbShared, ChannelEvent, Blackhole, CoreAlloc>;
@@ -106,12 +102,22 @@ pub(crate) enum ChannelCommand {
 }
 
 /// 频道命令队列发送端类型。
-pub(crate) type ChannelCommandSender =
-    Sender<'static, ChannelCommand, K_CHANNEL_COMMAND_CAP, MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP>, DefaultConfig>;
+pub(crate) type ChannelCommandSender = Sender<
+    'static,
+    ChannelCommand,
+    K_CHANNEL_COMMAND_CAP,
+    MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP>,
+    DefaultConfig,
+>;
 
 /// 频道命令队列接收端类型。
-type ChannelCommandReceiver =
-    Receiver<'static, ChannelCommand, K_CHANNEL_COMMAND_CAP, MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP>, DefaultConfig>;
+type ChannelCommandReceiver = Receiver<
+    'static,
+    ChannelCommand,
+    K_CHANNEL_COMMAND_CAP,
+    MpmcBuf<ChannelCommand, K_CHANNEL_COMMAND_CAP>,
+    DefaultConfig,
+>;
 
 /// 文字频道 actor：唯一持有 PEBB 写端与推进到 tail 的 base reader。
 pub(crate) struct ChannelActor {
@@ -196,10 +202,7 @@ impl ChannelActor {
                 .may_cancel_with(NonCancellableToken::new()),
         );
         loop {
-            let delay_future_ = Box::pin(abs_art_facade::TrDelay::delay(
-                &runtime_,
-                ping_interval_,
-            ));
+            let delay_future_ = Box::pin(abs_art_facade::TrDelay::delay(&runtime_, ping_interval_));
             match futures::future::select(recv_future_, delay_future_).await {
                 futures::future::Either::Left((command_, _delay_)) => match command_ {
                     Ok(command_) => {
@@ -222,9 +225,7 @@ impl ChannelActor {
                         continue;
                     }
                     if let Err(err_) = advance_base_to_tail_async_(&mut base_reader_).await {
-                        eprintln!(
-                            "[im_server] 频道 {channel_id_} 推进 base reader 失败：{err_}"
-                        );
+                        eprintln!("[im_server] 频道 {channel_id_} 推进 base reader 失败：{err_}");
                     }
                     continue;
                 }
@@ -313,7 +314,9 @@ async fn publish_post_async_(
 }
 
 /// 把 base reader 推进到当前 tail，返回消费掉的事件数量。
-async fn advance_base_to_tail_async_(base_reader_: &mut ChannelReader) -> Result<usize, ImServerError> {
+async fn advance_base_to_tail_async_(
+    base_reader_: &mut ChannelReader,
+) -> Result<usize, ImServerError> {
     let mut drained_ = 0usize;
     loop {
         let demand_ = Demand::no_more_than(K_PEBB_BATCH_ITEMS);
@@ -446,11 +449,7 @@ where
             SomeLR::Right(PebbConsumerError::Drained) => {
                 // 理论上异步读不应立刻 Drained；短暂让出运行时避免忙等。
                 let runtime_ = abs_art_facade::default_rt_();
-                abs_art_facade::TrDelay::delay(
-                    &runtime_,
-                    Duration::from_millis(1u64),
-                )
-                .await;
+                abs_art_facade::TrDelay::delay(&runtime_, Duration::from_millis(1u64)).await;
                 continue;
             }
             SomeLR::Right(err_) => return Err(ImServerError::pebb_read_(err_.to_string())),

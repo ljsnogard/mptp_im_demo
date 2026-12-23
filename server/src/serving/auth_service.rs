@@ -9,20 +9,21 @@
 //! The protocol trait defines `CALL /im/v1/auth`. This module implements it with
 //! `#[rpc(impl_of(AuthSvc))]`; Argon2id hashing runs on the runtime's blocking pool.
 
+use abs_cancel::{TrCancellationToken, TrMayCancel};
+use abs_mptp::spec::Status;
 use im_protocol::{
     AuthService, AuthSvc, SessionInfo, UserInfo, validate_password, validate_username,
 };
-use abs_cancel::{TrCancellationToken, TrMayCancel};
-use abs_mptp::spec::Status;
 use rpc_core_v1::messaging::{RpcError, RpcResult};
 use rpc_svc_macro::rpc;
 
 use crate::auth::{
     generate_token_, hash_password_, hash_token_, spawn_blocking_, unix_ms_, verify_password_,
 };
-use crate::db::DbError;
-use crate::db::session_ttl_ms_;
-use crate::state::AppState;
+use crate::{
+    db::{DbError, session_ttl_ms_},
+    state::AppState,
+};
 
 /// 认证 Call 服务实现。
 pub(crate) struct AuthServiceImpl {
@@ -59,7 +60,11 @@ fn db_error_(err_: DbError) -> RpcError {
 
 /// `register` 的异步实现。
 #[allow(clippy::needless_lifetimes)]
-#[::rpc_core_v1::x_deps::gen_mcf2::gen_may_cancel_future(RegisterFuture, pub(crate), new(pub(crate)))]
+#[::rpc_core_v1::x_deps::gen_mcf2::gen_may_cancel_future(
+    RegisterFuture,
+    pub(crate),
+    new(pub(crate))
+)]
 async fn register_future_<'f, K>(
     state_: &'f AppState,
     username_: String,

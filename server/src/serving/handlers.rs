@@ -18,13 +18,13 @@
 
 use core::future::Future;
 
+use abs_async_iter::{TrAsyncIterator, TrFlux};
 use abs_cancel::TrMayCancel;
 use abs_mptp::spec::{Status, access_method::AccessMethod};
 use im_protocol::{
     ChannelPost, K_CHANNEL_EVENTS_PATTERN, K_CHANNEL_MESSAGES_PATTERN, channel_events_info,
     validate_message_text,
 };
-use abs_async_iter::{TrAsyncIterator, TrFlux};
 use mptp_serving::{AuthIdentity, MptpContext, TrEndpointHandler};
 use mptp_smux::ServeError;
 use rpc_core_v1::{
@@ -32,10 +32,10 @@ use rpc_core_v1::{
     stream::{StreamError, TypedJustFlux},
 };
 
-use crate::auth::user_id_from_identity_;
-use crate::channel::next_event_async;
-use crate::serving::types::ServerCfg;
-use crate::state::AppState;
+use crate::{
+    auth::user_id_from_identity_, channel::next_event_async, serving::types::ServerCfg,
+    state::AppState,
+};
 
 /// 端点元信息里的 namespace 值。
 pub(crate) const K_ROOM_NAMESPACE: &str = "im/v1/rooms";
@@ -127,10 +127,9 @@ impl TrEndpointHandler<ServerCfg> for ChannelEventsHandler_ {
                     .await?;
                 return Ok(());
             };
-            let (Some(room_id_), Some(channel_id_)) = (
-                route_u64_(ctx_, "room_id"),
-                route_u64_(ctx_, "channel_id"),
-            ) else {
+            let (Some(room_id_), Some(channel_id_)) =
+                (route_u64_(ctx_, "room_id"), route_u64_(ctx_, "channel_id"))
+            else {
                 ctx_.session_mut()
                     .response(Status::BadRequest)
                     .no_body_async()
@@ -139,10 +138,7 @@ impl TrEndpointHandler<ServerCfg> for ChannelEventsHandler_ {
             };
             let state_ = app_state_(ctx_)?;
             if let Err(status_) = authorize_channel_(&state_, user_id_, room_id_, channel_id_) {
-                ctx_.session_mut()
-                    .response(status_)
-                    .no_body_async()
-                    .await?;
+                ctx_.session_mut().response(status_).no_body_async().await?;
                 return Ok(());
             }
 
@@ -156,15 +152,11 @@ impl TrEndpointHandler<ServerCfg> for ChannelEventsHandler_ {
             let mut reader_ = subscription_.into_reader();
             let cancel_ = ctx_.cancel().child_token();
             let info_ = channel_events_info();
-            let mut stream_ = typed_response(
-                ctx_.session_mut(),
-                Status::Ok,
-                AccessMethod::Pull,
-                &info_,
-            )
-            .suffix_stream_async()
-            .may_cancel_with(cancel_.child_token())
-            .await?;
+            let mut stream_ =
+                typed_response(ctx_.session_mut(), Status::Ok, AccessMethod::Pull, &info_)
+                    .suffix_stream_async()
+                    .may_cancel_with(cancel_.child_token())
+                    .await?;
 
             loop {
                 match next_event_async(&mut reader_, cancel_.child_token()).await {
@@ -209,10 +201,9 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
                     .await?;
                 return Ok(());
             };
-            let (Some(room_id_), Some(channel_id_)) = (
-                route_u64_(ctx_, "room_id"),
-                route_u64_(ctx_, "channel_id"),
-            ) else {
+            let (Some(room_id_), Some(channel_id_)) =
+                (route_u64_(ctx_, "room_id"), route_u64_(ctx_, "channel_id"))
+            else {
                 ctx_.session_mut()
                     .response(Status::BadRequest)
                     .no_body_async()
@@ -221,10 +212,7 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
             };
             let state_ = app_state_(ctx_)?;
             if let Err(status_) = authorize_channel_(&state_, user_id_, room_id_, channel_id_) {
-                ctx_.session_mut()
-                    .response(status_)
-                    .no_body_async()
-                    .await?;
+                ctx_.session_mut().response(status_).no_body_async().await?;
                 return Ok(());
             }
             let username_ = {
@@ -251,7 +239,11 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
                 let mut items_ = flux_.pull_async().await;
                 let mut outcome_ = PushOutcome_::Done;
                 loop {
-                    match items_.next_async().may_cancel_with(cancel_.child_token()).await {
+                    match items_
+                        .next_async()
+                        .may_cancel_with(cancel_.child_token())
+                        .await
+                    {
                         Ok(just_) => {
                             let post_ = just_.take();
                             if validate_message_text(&post_.text).is_err() {
@@ -295,10 +287,7 @@ impl TrEndpointHandler<ServerCfg> for PushMessagesHandler_ {
                 PushOutcome_::BadRequest => Status::BadRequest,
                 PushOutcome_::Forbidden => Status::Forbidden,
             };
-            ctx_.session_mut()
-                .response(status_)
-                .no_body_async()
-                .await?;
+            ctx_.session_mut().response(status_).no_body_async().await?;
             Ok(())
         }
     }

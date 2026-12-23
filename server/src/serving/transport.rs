@@ -18,14 +18,14 @@
 //! Sub-streams of one connection are driven concurrently.
 
 use core::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use abs_art_facade::{self, TrJoinHandle, TrLocalScope, default_rt_};
 use buffex_compio_adapt::{BuffRead, BuffWrite, DefaultAllocConfig};
 use compio::net::{TcpListener, TcpStream};
 use mptp_serving::{AppServices, DefaultBump};
 use mptp_smux::{K_DEFAULT_SERVING_DOCK, serving::MptpServlet};
-use abs_art_facade::{self, TrJoinHandle, TrLocalScope, default_rt_};
+use smux_core::x_deps::abs_smux::conn::TrConnection;
 use smux_core::{
     connection::{DefaultConnCfg, Dock, MuxConnection},
     flow_ctrl::DefaultPolicy,
@@ -35,17 +35,18 @@ use smux_core::{
     },
     metrics::NoMetrics,
 };
-use smux_core::x_deps::abs_smux::conn::TrConnection;
 
-use crate::channel::ChannelHub;
-use crate::config::{
-    K_CONN_RING_CAP, K_LISTEN_RESERVE, K_PING_INTERVAL, ServerConfig,
+use crate::{
+    channel::ChannelHub,
+    config::{K_CONN_RING_CAP, K_LISTEN_RESERVE, K_PING_INTERVAL, ServerConfig},
+    db::open_database_,
+    error::ImServerError,
+    serving::{
+        build_router_,
+        types::{ServerRx, ServerTx, request_bump_},
+    },
+    state::AppState,
 };
-use crate::db::open_database_;
-use crate::error::ImServerError;
-use crate::serving::build_router_;
-use crate::serving::types::{ServerRx, ServerTx, request_bump_};
-use crate::state::AppState;
 
 /// 运行 IM 服务端直到进程被终止。
 ///
@@ -119,7 +120,10 @@ where
     app_.insert(state_);
     let app_services_ = Arc::new_in(app_, bump_);
 
-    eprintln!("[im_server] 监听 {local_addr_}，数据库 {}", config_.db_path());
+    eprintln!(
+        "[im_server] 监听 {local_addr_}，数据库 {}",
+        config_.db_path()
+    );
     accept_loop_(scope_, listener_, app_services_, shutdown_).await
 }
 
@@ -158,11 +162,8 @@ where
                         // 单次 accept 失败（如 fd 暂时耗尽）不应终止服务；稍后重试。
                         eprintln!("[im_server] accept 失败：{err_}；稍后重试");
                         let runtime_ = default_rt_();
-                        abs_art_facade::TrDelay::delay(
-                            &runtime_,
-                            Duration::from_millis(50u64),
-                        )
-                        .await;
+                        abs_art_facade::TrDelay::delay(&runtime_, Duration::from_millis(50u64))
+                            .await;
                     }
                 }
             }
@@ -177,18 +178,10 @@ async fn serve_connection_(
 ) -> Result<(), ImServerError> {
     let _ = stream_.set_nodelay(true);
     let (read_half_, write_half_) = stream_.into_split();
-    let rx_ = BuffRead::<TcpStream>::try_new(
-        read_half_,
-        K_CONN_RING_CAP,
-        DefaultAllocConfig,
-    )
-    .map_err(|err_| ImServerError::ring_setup_(format!("{err_:?}")))?;
-    let tx_ = BuffWrite::<TcpStream>::try_new(
-        write_half_,
-        K_CONN_RING_CAP,
-        DefaultAllocConfig,
-    )
-    .map_err(|err_| ImServerError::ring_setup_(format!("{err_:?}")))?;
+    let rx_ = BuffRead::<TcpStream>::try_new(read_half_, K_CONN_RING_CAP, DefaultAllocConfig)
+        .map_err(|err_| ImServerError::ring_setup_(format!("{err_:?}")))?;
+    let tx_ = BuffWrite::<TcpStream>::try_new(write_half_, K_CONN_RING_CAP, DefaultAllocConfig)
+        .map_err(|err_| ImServerError::ring_setup_(format!("{err_:?}")))?;
 
     let opts_ = BasicOpts::default();
     let delivery_ = HandshakeAgent::new(tx_, rx_)
@@ -246,23 +239,21 @@ async fn serve_connection_(
 
 #[cfg(test)]
 mod tests_ {
-    use super::*;
     use std::net::SocketAddr;
 
-    use futures::channel::oneshot;
     use abs_art_facade::TrLocalScope;
-
+    use futures::channel::oneshot;
     use im_client::{ClientEvent, EventReceiver, start};
     use im_protocol::{ChannelKind, RoomInfo, UserInfo};
+
+    use super::*;
 
     /// 等待客户端下一条指定事件，超时或断开时 panic。
     async fn recv_event_(receiver_: &EventReceiver) -> ClientEvent {
         let runtime_ = default_rt_();
-        match abs_art_facade::TrTime::timeout(
-            &runtime_,
-            Duration::from_secs(10u64),
-            async move { receiver_.recv_async().await },
-        )
+        match abs_art_facade::TrTime::timeout(&runtime_, Duration::from_secs(10u64), async move {
+            receiver_.recv_async().await
+        })
         .await
         {
             Ok(Ok(event_)) => event_,
@@ -327,7 +318,10 @@ mod tests_ {
     }
 
     /// 等待指定文本的消息事件。
-    async fn wait_message_text_(receiver_: &EventReceiver, expected_: &str) -> im_protocol::ChatMessage {
+    async fn wait_message_text_(
+        receiver_: &EventReceiver,
+        expected_: &str,
+    ) -> im_protocol::ChatMessage {
         loop {
             match recv_event_(receiver_).await {
                 ClientEvent::Message(message_) if message_.text == expected_ => return message_,
@@ -398,7 +392,9 @@ mod tests_ {
 
         conn_.create_room("rust").expect("提交创建房间");
         let rooms_ = wait_rooms_matching_(&rx_, |rooms_| {
-            rooms_.iter().any(|room_| room_.name == "rust" && room_.joined)
+            rooms_
+                .iter()
+                .any(|room_| room_.name == "rust" && room_.joined)
         })
         .await;
         let rust_ = rooms_
@@ -407,7 +403,12 @@ mod tests_ {
             .cloned()
             .expect("应创建出 rust 房间");
         assert!(rust_.channels.iter().any(|c_| c_.kind == ChannelKind::Text));
-        assert!(rust_.channels.iter().any(|c_| c_.kind == ChannelKind::Voice));
+        assert!(
+            rust_
+                .channels
+                .iter()
+                .any(|c_| c_.kind == ChannelKind::Voice)
+        );
         let text_channel_ = rust_
             .channels
             .iter()
@@ -415,7 +416,8 @@ mod tests_ {
             .cloned()
             .expect("应有默认文字频道");
 
-        conn_.create_channel(rust_.id, "random", ChannelKind::Text)
+        conn_
+            .create_channel(rust_.id, "random", ChannelKind::Text)
             .expect("提交创建频道");
         let rooms_ = wait_rooms_matching_(&rx_, |rooms_| {
             rooms_
@@ -432,14 +434,18 @@ mod tests_ {
             .expect("应创建出 random 频道");
 
         // 监听第一个文字频道并收发消息。
-        conn_.watch_channel(rust_.id, text_channel_.id).expect("监听默认频道");
+        conn_
+            .watch_channel(rust_.id, text_channel_.id)
+            .expect("监听默认频道");
         assert_eq!(wait_subscribed_(&rx_).await, (rust_.id, text_channel_.id));
         conn_.send_message("first channel").expect("发送消息");
         let message_ = wait_message_text_(&rx_, "first channel").await;
         assert_eq!(message_.channel_id, text_channel_.id);
 
         // 切换到第二个文字频道并确认消息落在新频道。
-        conn_.watch_channel(rust_.id, random_.id).expect("监听 random 频道");
+        conn_
+            .watch_channel(rust_.id, random_.id)
+            .expect("监听 random 频道");
         assert_eq!(wait_subscribed_(&rx_).await, (rust_.id, random_.id));
         conn_.send_message("second channel").expect("发送消息");
         let message_ = wait_message_text_(&rx_, "second channel").await;
@@ -454,15 +460,20 @@ mod tests_ {
                 .is_some_and(|room_| !room_.joined)
         })
         .await;
-        assert!(rooms_
-            .iter()
-            .find(|room_| room_.id == rust_.id)
-            .is_some_and(|room_| !room_.joined));
+        assert!(
+            rooms_
+                .iter()
+                .find(|room_| room_.id == rust_.id)
+                .is_some_and(|room_| !room_.joined)
+        );
 
         drop(conn_);
         let _ = shutdown_tx_.send(());
         let server_result_ = server_handle_.await;
-        assert!(server_result_.is_ok(), "服务任务不应 panic：{server_result_:?}");
+        assert!(
+            server_result_.is_ok(),
+            "服务任务不应 panic：{server_result_:?}"
+        );
         assert!(server_result_.expect("服务任务完成").is_ok());
     }
 
@@ -501,8 +512,7 @@ mod tests_ {
         });
 
         // alice：连接、注册、加入房间、监听文字频道并发送消息。
-        let (alice_conn_, alice_events_) =
-            start(addr_.to_string()).expect("启动 alice 客户端");
+        let (alice_conn_, alice_events_) = start(addr_.to_string()).expect("启动 alice 客户端");
         let alice_rx_ = alice_events_.into_receiver();
         assert_eq!(recv_event_(&alice_rx_).await, ClientEvent::Connected);
         alice_conn_
@@ -528,10 +538,12 @@ mod tests_ {
             .iter()
             .find(|channel_| channel_.kind == ChannelKind::Text)
             .expect("应有文字频道");
-        assert!(general_
-            .channels
-            .iter()
-            .any(|channel_| channel_.kind == ChannelKind::Voice));
+        assert!(
+            general_
+                .channels
+                .iter()
+                .any(|channel_| channel_.kind == ChannelKind::Voice)
+        );
         alice_conn_
             .watch_channel(general_.id, text_channel_.id)
             .expect("提交监听频道");
@@ -579,7 +591,9 @@ mod tests_ {
             ClientEvent::Error(detail_) => panic!("注销失败：{detail_}"),
             other_ => panic!("注销后应收到 LoggedOut：{other_:?}"),
         };
-        alice_conn_.create_room("after logout").expect("提交创建房间");
+        alice_conn_
+            .create_room("after logout")
+            .expect("提交创建房间");
         let detail_ = wait_error_(&alice_rx_).await;
         assert!(
             detail_.contains("401") || detail_.contains("Unauthorized") || detail_.contains("未"),
@@ -590,7 +604,10 @@ mod tests_ {
         drop(alice_conn_);
         let _ = shutdown_tx_.send(());
         let server_result_ = server_handle_.await;
-        assert!(server_result_.is_ok(), "服务任务不应 panic：{server_result_:?}");
+        assert!(
+            server_result_.is_ok(),
+            "服务任务不应 panic：{server_result_:?}"
+        );
         assert!(
             server_result_.expect("服务任务完成").is_ok(),
             "优雅关闭应返回 Ok"

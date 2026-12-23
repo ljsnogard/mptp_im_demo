@@ -8,10 +8,7 @@
 //! Database handle, directory cache, session cache and channel handle table shared across
 //! connections through `AppServices`.
 
-use crate::auth::SessionCache;
-use crate::channel::ChannelHub;
-use crate::db::DbHandle;
-use crate::directory::Directory;
+use crate::{auth::SessionCache, channel::ChannelHub, db::DbHandle, directory::Directory};
 
 /// 服务端共享状态。
 #[derive(Clone)]

@@ -16,18 +16,17 @@
 use core::fmt;
 
 use abs_art_facade::{TrJoinHandle, TrLocalScope};
-
 use futures::channel::oneshot;
-use im_protocol::{
-    ChannelInfo, ChannelKind, K_DEFAULT_ROOM_NAME, RoomInfo, UserInfo,
-};
+use im_protocol::{ChannelInfo, ChannelKind, K_DEFAULT_ROOM_NAME, RoomInfo, UserInfo};
 use mpmc_chan::{DefaultConfig, MpmcBuf, Receiver, Sender};
 use turso::{Connection, Database, Value};
 
-use crate::auth::{SessionCache, unix_ms_};
-use crate::config::{K_DB_COMMAND_CAP, K_SESSION_TTL_MS};
-use crate::directory::{Directory, DirectoryHandle};
-use crate::error::ImServerError;
+use crate::{
+    auth::{SessionCache, unix_ms_},
+    config::{K_DB_COMMAND_CAP, K_SESSION_TTL_MS},
+    directory::{Directory, DirectoryHandle},
+    error::ImServerError,
+};
 
 /// 预置房间的默认文字频道名。
 const K_SEED_TEXT_CHANNEL: &str = "general";
@@ -39,11 +38,22 @@ const K_SEED_VOICE_CHANNEL: &str = "General";
 pub(crate) type SessionHandle = std::sync::Arc<std::sync::RwLock<SessionCache>>;
 
 /// 数据库命令队列发送端类型。
-type DbSender = Sender<'static, DbCommand, K_DB_COMMAND_CAP, MpmcBuf<DbCommand, K_DB_COMMAND_CAP>, DefaultConfig>;
+type DbSender = Sender<
+    'static,
+    DbCommand,
+    K_DB_COMMAND_CAP,
+    MpmcBuf<DbCommand, K_DB_COMMAND_CAP>,
+    DefaultConfig,
+>;
 
 /// 数据库命令队列接收端类型。
-type DbReceiver =
-    Receiver<'static, DbCommand, K_DB_COMMAND_CAP, MpmcBuf<DbCommand, K_DB_COMMAND_CAP>, DefaultConfig>;
+type DbReceiver = Receiver<
+    'static,
+    DbCommand,
+    K_DB_COMMAND_CAP,
+    MpmcBuf<DbCommand, K_DB_COMMAND_CAP>,
+    DefaultConfig,
+>;
 
 /// 数据库操作的错误分类。
 #[derive(Debug)]
@@ -201,10 +211,7 @@ pub(crate) struct DbHandle {
 
 impl DbHandle {
     /// 发送一条命令并等待回包。
-    async fn request_<T>(
-        &self,
-        make_: impl FnOnce(Reply<T>) -> DbCommand,
-    ) -> Result<T, DbError>
+    async fn request_<T>(&self, make_: impl FnOnce(Reply<T>) -> DbCommand) -> Result<T, DbError>
     where
         T: Send + 'static,
     {
@@ -369,12 +376,7 @@ impl DbActor {
                 reply_,
             } => {
                 let result_ = self
-                    .register_async_(
-                        &username_,
-                        &password_hash_,
-                        &token_hash_,
-                        expires_at_ms_,
-                    )
+                    .register_async_(&username_, &password_hash_, &token_hash_, expires_at_ms_)
                     .await;
                 let _ = reply_.send(result_);
             }
@@ -474,12 +476,7 @@ impl DbActor {
             .execute(
                 "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) \
                  VALUES (?1, ?2, ?3, ?4)",
-                (
-                    token_hash_,
-                    user_id_ as i64,
-                    expires_at_ms_ as i64,
-                    now_ms_,
-                ),
+                (token_hash_, user_id_ as i64, expires_at_ms_ as i64, now_ms_),
             )
             .await
             .map_err(|err_| DbError::Query(err_.to_string()))?;
@@ -534,12 +531,7 @@ impl DbActor {
             .execute(
                 "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) \
                  VALUES (?1, ?2, ?3, ?4)",
-                (
-                    token_hash_,
-                    user_id_ as i64,
-                    expires_at_ms_ as i64,
-                    now_ms_,
-                ),
+                (token_hash_, user_id_ as i64, expires_at_ms_ as i64, now_ms_),
             )
             .await
             .map_err(|err_| DbError::Query(err_.to_string()))?;
@@ -551,10 +543,7 @@ impl DbActor {
     /// 撤销用户全部会话。
     async fn revoke_user_sessions_async_(&mut self, user_id_: u64) -> Result<(), DbError> {
         self.connection_
-            .execute(
-                "DELETE FROM sessions WHERE user_id = ?1",
-                [user_id_ as i64],
-            )
+            .execute("DELETE FROM sessions WHERE user_id = ?1", [user_id_ as i64])
             .await
             .map_err(|err_| DbError::Query(err_.to_string()))?;
         let mut sessions_ = self.sessions_.write().map_err(|_| DbError::Closed)?;
@@ -722,7 +711,9 @@ impl DbActor {
         if name_exists_ {
             return Err(DbError::ChannelNameTaken);
         }
-        let channel_id_ = self.insert_channel_row_async_(room_id_, name_, kind_).await?;
+        let channel_id_ = self
+            .insert_channel_row_async_(room_id_, name_, kind_)
+            .await?;
         let mut directory_ = self.directory_.write().map_err(|_| DbError::Closed)?;
         directory_.insert_channel_(channel_id_, room_id_, name_.to_string(), kind_);
         directory_
@@ -813,8 +804,7 @@ pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError>
             .map_err(|err_| ImServerError::database_(err_.to_string()))?
         {
             let user_id_ = read_u64_(row_.get_value(0), 0).map_err(DbError::into_im_error_)?;
-            let username_ =
-                read_string_(row_.get_value(1), 1).map_err(DbError::into_im_error_)?;
+            let username_ = read_string_(row_.get_value(1), 1).map_err(DbError::into_im_error_)?;
             directory_.insert_user_(user_id_, username_);
         }
     }
@@ -890,10 +880,7 @@ pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError>
     // 加载有效会话；顺手清理过期会话。
     {
         let mut rows_ = connection_
-            .query(
-                "SELECT token_hash, user_id, expires_at FROM sessions",
-                (),
-            )
+            .query("SELECT token_hash, user_id, expires_at FROM sessions", ())
             .await
             .map_err(|err_| ImServerError::database_(err_.to_string()))?;
         let mut expired_ = Vec::new();
@@ -944,14 +931,8 @@ pub(crate) async fn open_database_(path_: &str) -> Result<DbInit, ImServerError>
                 )
                 .await
                 .map_err(|err_| ImServerError::database_(err_.to_string()))?;
-            let channel_id_ =
-                u64::try_from(connection_.last_insert_rowid()).unwrap_or(u64::MAX);
-            directory_.insert_channel_(
-                channel_id_,
-                room_id_,
-                name_.to_string(),
-                kind_,
-            );
+            let channel_id_ = u64::try_from(connection_.last_insert_rowid()).unwrap_or(u64::MAX);
+            directory_.insert_channel_(channel_id_, room_id_, name_.to_string(), kind_);
         }
     }
 
@@ -1034,11 +1015,13 @@ mod tests_ {
                 .await
                 .expect("创建频道");
             assert_eq!(channel_.name, "random");
-            assert!(init_
-                .directory_
-                .read()
-                .expect("读目录")
-                .is_member_(room_.id, user_.id));
+            assert!(
+                init_
+                    .directory_
+                    .read()
+                    .expect("读目录")
+                    .is_member_(room_.id, user_.id)
+            );
         }
         let reopened_ = open_database_(&path_).await.expect("重新打开数据库");
         let directory_ = reopened_.directory_.read().expect("读目录");
@@ -1048,8 +1031,18 @@ mod tests_ {
             .find(|room_| room_.name == "rust")
             .expect("房间应被恢复");
         assert_eq!(rust_.channels.len(), 3usize);
-        assert!(rust_.channels.iter().any(|c_| c_.kind == ChannelKind::Text && c_.name == "random"));
-        assert!(rust_.channels.iter().any(|c_| c_.kind == ChannelKind::Voice));
+        assert!(
+            rust_
+                .channels
+                .iter()
+                .any(|c_| c_.kind == ChannelKind::Text && c_.name == "random")
+        );
+        assert!(
+            rust_
+                .channels
+                .iter()
+                .any(|c_| c_.kind == ChannelKind::Voice)
+        );
         assert_eq!(directory_.username_(1u64), Some("alice"));
         let _ = std::fs::remove_file(dir_);
     }

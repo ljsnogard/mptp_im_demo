@@ -9,16 +9,18 @@
 //! A minimal `TrMptpCredentialsPlugin` that injects the raw session token into the
 //! `Authorization` header of every request.
 
-use core::fmt;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::{
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use std::sync::{Arc, RwLock};
 
 use abs_cancel::TrMayCancel;
-use abs_mptp::spec::{
-    HeaderKeyRef, HeaderValueRef, Status, StdHeaderKey, TrHeaders, TrHeadersMut,
+use abs_mptp::spec::{HeaderKeyRef, HeaderValueRef, Status, StdHeaderKey, TrHeaders, TrHeadersMut};
+use mptp_client::{
+    MptpPlugins, NoAttemptPolicy, NoCookies,
+    plugins::{MptpRequestMeta, TrMptpCredentialsPlugin},
 };
-use mptp_client::plugins::{MptpRequestMeta, TrMptpCredentialsPlugin};
-use mptp_client::{MptpPlugins, NoAttemptPolicy, NoCookies};
 use mptp_wire::auth::AuthChallenge;
 
 /// 凭据插件的错误类型。
