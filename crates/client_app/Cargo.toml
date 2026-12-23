@@ -3,7 +3,7 @@ name = "mptp_im_demo_app"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-description = "MPTP IM demo 的 nsh 客户端（Rust app，Android 模拟器演示）。"
+description = "MPTP IM demo 的 nsh 客户端（Rust app，Android 与 Linux 桌面共用一套代码）。"
 publish = false
 
 # 独立 workspace：`nsh` 会在 `.nsh/rust/` 下生成自己的 runner workspace，
@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 im_client = { path = "../client" }
 im_protocol = { path = "../protocol" }
-nsh-core = "0.10.1"
+nsh-core = "0.11"
 # 只用到 button / input / theme（均不受 feature 控制）；关闭默认的 editor / highlight /
 # plot / rich-editor / term，避免把 syntect / ropey / vte 等重依赖带进 Android 包。
-nsh-base = { version = "0.10.1", default-features = false }
+nsh-base = { version = "0.11", default-features = false }
