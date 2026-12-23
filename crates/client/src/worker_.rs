@@ -59,7 +59,9 @@ use smux_core::{
 use crate::{
     ClientBump,
     event_::ClientEvent,
+    proxy_::{Socks5Proxy, StartOptions},
     queue_::{CommandReceiver, EventSender, OutboundReceiver, OutboundSender, outbound_channel_},
+    socks5_::connect_through_socks5_,
     token_::{ImPlugins, TokenHandle, plugins_},
 };
 
@@ -206,7 +208,12 @@ fn stop_watched_(watched_: &mut Option<Watched_>) {
 }
 
 /// 后台连接线程入口：构建 compio 运行时并驱动异步 worker 直到结束。
-pub(crate) fn worker_main_(server: String, command_rx: CommandReceiver, event_tx: EventSender) {
+pub(crate) fn worker_main_(
+    server: String,
+    options: StartOptions,
+    command_rx: CommandReceiver,
+    event_tx: EventSender,
+) {
     let runtime_ = match compio::runtime::Runtime::new() {
         Ok(runtime_) => runtime_,
         Err(error_) => {
@@ -221,7 +228,7 @@ pub(crate) fn worker_main_(server: String, command_rx: CommandReceiver, event_tx
         let runtime_value_ = default_rt_();
         let scope_ = runtime_value_.local_scope();
         scope_
-            .run_until(worker_async_(server, command_rx, event_tx))
+            .run_until(worker_async_(server, options, command_rx, event_tx))
             .await;
     });
 }
@@ -232,9 +239,14 @@ async fn send_event_(sender_: &EventSender, event_: ClientEvent) -> bool {
 }
 
 /// 异步 worker：建连 → 处理命令 → 收尾。
-async fn worker_async_(server_: String, command_rx_: CommandReceiver, event_tx_: EventSender) {
+async fn worker_async_(
+    server_: String,
+    options_: StartOptions,
+    command_rx_: CommandReceiver,
+    event_tx_: EventSender,
+) {
     let token_handle_ = TokenHandle::new_();
-    let client_ = match connect_(&server_, token_handle_.clone()).await {
+    let client_ = match connect_(&server_, options_.proxy(), token_handle_.clone()).await {
         Ok(client_) => client_,
         Err(detail_) => {
             let _ = send_event_(&event_tx_, ClientEvent::Error(detail_)).await;
@@ -775,17 +787,35 @@ async fn push_loop_(
 }
 
 /// 建立 TCP + smux 连接并返回 MPTP 客户端。
-async fn connect_(server_: &str, token_handle_: TokenHandle) -> Result<ImClient, String> {
+async fn connect_(
+    server_: &str,
+    proxy_: Option<&Socks5Proxy>,
+    token_handle_: TokenHandle,
+) -> Result<ImClient, String> {
     let runtime_ = default_rt_();
-    let connect_future_ = TcpStream::connect(server_.to_string());
-    let stream_ = match TrTime::timeout(&runtime_, K_CONNECT_TIMEOUT, connect_future_).await {
-        Ok(Ok(stream_)) => stream_,
-        Ok(Err(error_)) => return Err(format!("连接服务器 {server_} 失败：{error_}")),
-        Err(_) => {
-            return Err(format!(
-                "连接服务器 {server_} 超时（{} 秒）",
-                K_CONNECT_TIMEOUT.as_secs()
-            ));
+    let stream_ = if let Some(proxy_) = proxy_ {
+        let future_ = connect_through_socks5_(server_, proxy_);
+        match TrTime::timeout(&runtime_, K_CONNECT_TIMEOUT, future_).await {
+            Ok(Ok(stream_)) => stream_,
+            Ok(Err(detail_)) => return Err(detail_),
+            Err(_) => {
+                return Err(format!(
+                    "通过 SOCKS5 代理连接服务器 {server_} 超时（{} 秒）",
+                    K_CONNECT_TIMEOUT.as_secs()
+                ));
+            }
+        }
+    } else {
+        let connect_future_ = TcpStream::connect(server_.to_string());
+        match TrTime::timeout(&runtime_, K_CONNECT_TIMEOUT, connect_future_).await {
+            Ok(Ok(stream_)) => stream_,
+            Ok(Err(error_)) => return Err(format!("连接服务器 {server_} 失败：{error_}")),
+            Err(_) => {
+                return Err(format!(
+                    "连接服务器 {server_} 超时（{} 秒）",
+                    K_CONNECT_TIMEOUT.as_secs()
+                ));
+            }
         }
     };
     stream_

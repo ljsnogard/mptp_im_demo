@@ -1,7 +1,8 @@
 //! `im_client`：MPTP IM demo 的 headless 客户端与 UI 网络层。
 //!
 //! 本 crate 不依赖任何 UI 框架：它在一条独立的操作系统线程上运行 compio 单线程运行时，
-//! 通过 `abs_art` 的运行时抽象取本地作用域，用真实 TCP + smux 连接到 `im_server`：
+//! 通过 `abs_art` 的运行时抽象取本地作用域，用真实 TCP + smux 连接到 `im_server`；
+//! 需要时可用 [`start_with_options`] 与 [`Socks5Proxy`] 让连接先经 SOCKS5 代理：
 //!
 //! - 认证：`CALL /im/v1/auth` 的注册/登录；token 通过自定义凭据插件注入 `Authorization`
 //!   头；
@@ -46,14 +47,17 @@
 mod connection_;
 mod error_;
 mod event_;
+mod proxy_;
 mod queue_;
+mod socks5_;
 mod token_;
 mod worker_;
 
 /// 客户端协议 DTO 默认使用的 arena（`PluggableMptpClient` 的 B 类型）。
 pub type ClientBump = mptp_smux::DefaultBump;
 
-pub use connection_::{ChatConnection, ChatEvents, start};
+pub use connection_::{ChatConnection, ChatEvents, start, start_with_options};
 pub use error_::{SendError, StartError};
 pub use event_::ClientEvent;
+pub use proxy_::{Socks5Proxy, StartOptions};
 pub use queue_::EventReceiver;

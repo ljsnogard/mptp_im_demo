@@ -18,6 +18,9 @@ pub enum StartError {
     /// 服务器地址为空，或不是 `host:port` / `[ipv6]:port` 形式。
     InvalidServer(String),
 
+    /// SOCKS5 代理配置无效（地址、端口或凭据格式不正确）。
+    InvalidProxy(String),
+
     /// 后台连接线程未能启动（例如操作系统线程资源不足）。
     SpawnFailed(String),
 }
@@ -27,6 +30,9 @@ impl fmt::Display for StartError {
         match self {
             StartError::InvalidServer(detail) => {
                 write!(f, "启动 IM 客户端失败：服务器地址无效（{detail}）")
+            }
+            StartError::InvalidProxy(detail) => {
+                write!(f, "启动 IM 客户端失败：SOCKS5 代理配置无效（{detail}）")
             }
             StartError::SpawnFailed(detail) => {
                 write!(f, "启动 IM 客户端失败：无法创建后台连接线程（{detail}）")

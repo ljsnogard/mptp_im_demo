@@ -1,12 +1,12 @@
 //! 面向 UI 的连接句柄、事件句柄与 [`start`] 入口。
 
 use core::fmt;
-use std::net::SocketAddr;
 
 use im_protocol::ChannelKind;
 
 use crate::{
     error_::{SendError, StartError},
+    proxy_::{StartOptions, split_host_port_},
     queue_::{
         CommandReceiver, CommandSender, EventReceiver, EventSender, command_channel_,
         event_channel_,
@@ -221,14 +221,49 @@ impl ChatEvents {
 /// # }
 /// ```
 pub fn start(server: String) -> Result<(ChatConnection, ChatEvents), StartError> {
+    start_with_options(server, StartOptions::new())
+}
+
+/// 按 [`StartOptions`] 启动一个 IM 客户端连接，可配置 SOCKS5 代理。
+///
+/// 这是 [`start`] 的可配置版本：`start` 等价于使用默认的 [`StartOptions`]（直连服务器）。
+/// 返回的 [`ChatEvents`] 事件顺序与 [`start`] 相同；经代理连接失败时，`Error` 事件会写明
+/// 代理地址或 SOCKS5 握手错误。代理握手与直连一样受建连超时限制。
+///
+/// # Errors
+///
+/// - [`StartError::InvalidServer`]：服务器地址为空或格式不合法；
+/// - [`StartError::InvalidProxy`]：SOCKS5 代理地址、端口或凭据无效；
+/// - [`StartError::SpawnFailed`]：后台连接线程创建失败。
+///
+/// # Examples
+///
+/// ```no_run
+/// use im_client::{Socks5Proxy, StartOptions, start_with_options};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let options = StartOptions::new().socks5(Socks5Proxy::new("127.0.0.1", 1080));
+/// let (connection, events) = start_with_options("127.0.0.1:7777".to_string(), options)?;
+/// connection.login("alice", "password123")?;
+/// # let _ = (connection, events);
+/// # Ok(())
+/// # }
+/// ```
+pub fn start_with_options(
+    server: String,
+    options: StartOptions,
+) -> Result<(ChatConnection, ChatEvents), StartError> {
     let server = validate_server_(server)?;
+    if let Some(proxy_) = options.proxy() {
+        proxy_.validate_()?;
+    }
 
     let (command_tx, command_rx): (CommandSender, CommandReceiver) = command_channel_();
     let (event_tx, event_rx): (EventSender, EventReceiver) = event_channel_();
 
     std::thread::Builder::new()
         .name("im-client".to_string())
-        .spawn(move || worker_main_(server, command_rx, event_tx))
+        .spawn(move || worker_main_(server, options, command_rx, event_tx))
         .map_err(|error| StartError::SpawnFailed(error.to_string()))?;
 
     Ok((
@@ -247,25 +282,8 @@ fn validate_server_(server: String) -> Result<String, StartError> {
     if trimmed.is_empty() {
         return Err(StartError::InvalidServer("服务器地址不能为空".to_string()));
     }
-    if trimmed.parse::<SocketAddr>().is_ok() {
-        return Ok(trimmed.to_string());
-    }
-    let Some((host, port)) = trimmed.rsplit_once(':') else {
-        return Err(StartError::InvalidServer(format!(
-            "地址 {trimmed:?} 缺少端口，应形如 host:port"
-        )));
-    };
-    if host.is_empty() || host.chars().any(char::is_whitespace) {
-        return Err(StartError::InvalidServer(format!(
-            "地址 {trimmed:?} 的主机部分无效"
-        )));
-    }
-    match port.parse::<u16>() {
-        Ok(0) | Err(_) => Err(StartError::InvalidServer(format!(
-            "地址 {trimmed:?} 的端口无效，应为 1–65535"
-        ))),
-        Ok(_) => Ok(trimmed.to_string()),
-    }
+    split_host_port_(trimmed).map_err(StartError::InvalidServer)?;
+    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]
@@ -424,5 +442,26 @@ mod tests_ {
     fn start_validates_arguments_() {
         let error = start(String::new()).expect_err("空地址应失败");
         assert!(matches!(error, StartError::InvalidServer(_)));
+    }
+
+    /// 测试 `start_with_options` 在启动后台线程前拒绝非法 SOCKS5 代理配置。
+    /// Test that `start_with_options` rejects an invalid SOCKS5 proxy before spawning a worker.
+    ///
+    /// - 手段：构造端口为 0 的代理并调用 `start_with_options`。
+    /// - 判断：立即返回 `StartError::InvalidProxy`。
+    ///
+    /// - Means: construct a proxy with port 0 and call `start_with_options`.
+    /// - Verdict: it immediately returns `StartError::InvalidProxy`.
+    #[test]
+    fn start_with_options_validates_proxy_() {
+        let error_ = start_with_options(
+            "127.0.0.1:7777".to_string(),
+            StartOptions::new().socks5(crate::Socks5Proxy::new("127.0.0.1", 0)),
+        )
+        .expect_err("端口 0 的代理应被拒绝");
+        assert!(
+            matches!(error_, StartError::InvalidProxy(_)),
+            "应返回 InvalidProxy：{error_:?}"
+        );
     }
 }
