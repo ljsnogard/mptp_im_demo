@@ -545,7 +545,7 @@ pub fn App() -> impl IntoElement {
                             .text_color(C_MUTED)
                             .whitespace_normal(),
                     ),
-            );
+            )
     };
 
     // ---- 主界面 ----
