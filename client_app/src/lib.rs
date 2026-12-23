@@ -638,7 +638,7 @@ pub fn App() -> impl IntoElement {
 
         // 中间频道栏：房间名、频道分组、创建频道、当前用户与注销。
         let channel_sidebar = view()
-            .w(px(160.0))
+            .w(px(150.0))
             .h_full()
             .bg(C_SIDEBAR)
             .flex_col()
@@ -827,7 +827,7 @@ pub fn App() -> impl IntoElement {
                             .items_center()
                             .justify_between()
                             .child(
-                                text("加入或创建聊天室")
+                                text("聊天室")
                                     .text_size(px(18.0))
                                     .text_color(C_TEXT),
                             )
@@ -837,7 +837,7 @@ pub fn App() -> impl IntoElement {
                         view()
                             .flex_col()
                             .gap_2()
-                            .child(text("创建新聊天室").text_size(px(12.0)).text_color(C_MUTED))
+                            .child(text("新聊天室").text_size(px(12.0)).text_color(C_MUTED))
                             .child(
                                 view()
                                     .flex_row()
@@ -864,7 +864,7 @@ pub fn App() -> impl IntoElement {
                             ),
                     )
                     .child(
-                        text("可加入的聊天室")
+                        text("可加入")
                             .text_size(px(12.0))
                             .text_color(C_MUTED),
                     )
@@ -892,7 +892,7 @@ pub fn App() -> impl IntoElement {
                         },
                     ))
                     .child(
-                        text("已加入的聊天室")
+                        text("已加入")
                             .text_size(px(12.0))
                             .text_color(C_MUTED),
                     )
@@ -948,24 +948,26 @@ pub fn App() -> impl IntoElement {
                                     selected_channel_info
                                         .get()
                                         .map(|channel_| format!("# {}", channel_.name))
-                                        .unwrap_or_else(|| String::from("选择一个文字频道"))
+                                        .unwrap_or_else(|| String::from("未选频道"))
                                 })
                                 .text_size(px(16.0))
                                 .text_color(C_TEXT),
                             )
+                            .child(action_button_("聊天室", false, move || {
+                                toggle_panel_header_2()
+                            })),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .bg(C_SIDEBAR)
                             .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        text(move || status.get())
-                                            .text_size(px(11.0))
-                                            .text_color(C_MUTED),
-                                    )
-                                    .child(action_button_("聊天室", false, move || {
-                                        toggle_panel_header_2()
-                                    })),
+                                text(move || status.get())
+                                    .text_size(px(11.0))
+                                    .text_color(C_MUTED)
+                                    .whitespace_normal(),
                             ),
                     )
                     .child(
@@ -1012,7 +1014,7 @@ pub fn App() -> impl IntoElement {
                                         .child(when(
                                             move || messages.get().is_empty(),
                                             || {
-                                                text("还没有消息，选择一个文字频道并打个招呼吧")
+                                                text("还没有消息，选个频道打个招呼吧")
                                                     .text_size(px(13.0))
                                                     .text_color(C_MUTED)
                                                     .whitespace_normal()
@@ -1066,6 +1068,7 @@ pub fn App() -> impl IntoElement {
 
     view()
         .size_full()
+        .p_safe_area()
         .bg(C_MAIN)
         .text_color(C_TEXT)
         .flex_col()
