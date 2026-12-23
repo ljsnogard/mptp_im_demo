@@ -340,10 +340,10 @@ where
 mod tests_ {
     use im_protocol::ChatMessage;
     use rpc_core_v1::{
-        codec_::{K_BODY_FORMAT, TrBodyCodec},
+        codec_::{K_BODY_FORMAT, K_BODY_MESSAGE},
         x_deps::{
             abs_buff::{SliceBuffRead, SliceBuffWrite, buffer::TrProducerState},
-            abs_denco::driver::buffex::XtBuffWriteEncode,
+            abs_denco::{driver::buffex::XtBuffWriteEncode, message::TrEncode},
             mp_denco::message::MpEncoder,
         },
     };
@@ -356,8 +356,11 @@ mod tests_ {
         let used = {
             let mut sink = SliceBuffWrite::new(storage.as_mut_slice());
             for event in events {
-                let mut encoder = MpEncoder::new(event.body_encoder(), K_BODY_FORMAT);
-                sink.encode_async::<_, <RoomEvent as TrBodyCodec>::EncodeValue>(&mut encoder)
+                let mut encoder = MpEncoder::new(
+                    TrEncode::encoder_with_ctx(event, K_BODY_MESSAGE),
+                    K_BODY_FORMAT,
+                );
+                sink.encode_async::<_, RoomEvent>(&mut encoder)
                     .may_cancel_with(NonCancellableToken::new())
                     .await
                     .expect("编码 RoomEvent");
