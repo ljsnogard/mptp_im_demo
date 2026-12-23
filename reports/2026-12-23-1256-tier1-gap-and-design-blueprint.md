@@ -154,9 +154,11 @@ helper 接入插件客户端，以及 `im_demo` 的 Call、Pull、手写 Push �
    共享管线；demo 的 `RoomsController` 已用该方式安装 `TypeCheckMiddleware_`，不再手写
    `router.use_middleware(...)`。
 4. **demo 与验收**：demo 新增 `RoomsController` 的 `View/Post/Drop/Head` 端点、房间 DTO、
-   真实连接 E2E（path/header/body 绑定、404/400/409/501 错误映射、无体 Head/Drop、显式
-   Head 的 header 参数、controller 安装中间件），并保留原 Call→Pull 广播 E2E。验证命令
-   见 §0.7。
+   真实连接 E2E（path/header 绑定、404/400/409/501 错误映射、无体 Head/Drop、显式
+   Head 的 header 参数、controller 安装中间件），并保留原 Call→Pull 广播 E2E。协议端
+   不再定义 `CreateRoom` 等只为服务端请求抽象服务的包装 DTO：`create_room` 直接使用
+   path 参数。body 类型直接使用 denco 的 `TrEncode` / `TrDecode`，已移除
+   `TrBodyCodec` 与 `impl_body_codec!`。验证命令见 §0.7。
 5. **仍待/明确边界**：跨 crate 的 controller 契约放置（`{Self}Contract` 目前仍在
    controller 所在 crate；客户端代理也生成在服务端 crate 的隐藏模块，跨 crate 客户端
    仍依赖协议端路径/类型信息）；controller 级隔离中间件管线；`from = "context"` 的
@@ -172,6 +174,9 @@ helper 接入插件客户端，以及 `im_demo` 的 Call、Pull、手写 Push �
 - `mptp_im_demo`：`cargo test --workspace -- --test-threads=1` 通过，新增
   `e2e_controller_unary_binding_and_middleware_` 在真实 TCP + smux 上覆盖房间 controller；
   `cargo test --workspace` 原有 Call→Pull 广播 E2E 保持通过。
+- 本轮 API 收敛：`TrBodyCodec` / `impl_body_codec!` 已删除，body helper 直接以 denco
+  `TrEncode` / `TrDecode<Alloc = Global>` 为约束；`im_protocol` 不再包含 `CreateRoom`
+  请求包装 DTO。
 - clippy：`mptp_rpc` 的 `mptp_serving` / `rpc_core_v1` / `rpc_svc_macro` 与 demo workspace
   的 `cargo clippy --all-targets` 均无代码告警；
 - 尚未执行：Android APK 构建、模拟器运行与完整取消/流生命周期矩阵。
@@ -276,23 +281,8 @@ pub struct RoomInfo {
 }
 
 #[derive(Clone, Decode, Encode, TrHasTypeId)]
-pub struct CreateRoom {
-    pub name: String,
-}
-
-#[derive(Clone, Decode, Encode, TrHasTypeId)]
 pub struct RoomList {
     pub rooms: Vec<RoomInfo>,
-}
-
-#[derive(Clone, Decode, Encode, TrHasTypeId)]
-pub struct DeleteRoom {
-    pub id: RoomId,
-}
-
-#[derive(Clone, Decode, Encode, TrHasTypeId)]
-pub struct HistoryQuery {
-    pub room_id: RoomId,
 }
 
 #[derive(Clone, Decode, Encode, TrHasTypeId)]
@@ -467,13 +457,14 @@ impl RoomsController {
         self.hub_.describe_room_(room_id).await
     }
 
-    /// `Post /im/v1/rooms`：请求体是唯一 body 参数；未标注时也按兼容规则推断为 body。
-    #[rpc(post = "rooms")]
+    /// `Post /im/v1/rooms/new/{name}`：客户端用 path 参数完整表达创建请求；
+    /// 不再为了服务端抽象在协议端造一个 `CreateRoom` 请求 DTO。
+    #[rpc(post = "rooms/new/{name}")]
     async fn create_room(
         &self,
-        #[rpc(from = "body")] request: CreateRoom,
+        name: String,
     ) -> Result<RoomInfo, RoomError> {
-        self.hub_.create_room_(request).await
+        self.hub_.create_room_(name).await
     }
 
     /// `Drop /im/v1/rooms/{room_id}`：path 参数；回复无体。
@@ -516,7 +507,9 @@ impl RoomsController {
    查找，取第一个文本值；类型通过 `TrFromHeaderParam` 解析，缺失/非法在 handler 前回 400。
 3. **body**：unary 端点最多一个 body 参数；显式 `from = "body"` 与“唯一未标注的非 path
    参数”二选一，不能同时推导出第二个 body。`Head` 与 `Pull` 不接受请求体。body 解码失败
-   统一回 400；body 类型需实现 `TrBodyCodec`，生成类型头时还需 `TrDataTypeId`。
+   统一回 400；body 类型直接实现 denco 的 `TrEncode` / `TrDecode`（当前按
+   `TrDecode<Alloc = Global>` 收发 owned body），生成类型头时还需 `TrDataTypeId`；
+   RPC 层不再定义自己的 `TrBodyCodec` 概念。
 4. **parts**：`from = "parts"` 使用 `TrFromRequestParts<C, B>`（如 `AuthIdentity`、
    `App<T>`、`Conn<T>` 或应用自定义提取器），在 body 解码前执行；拒绝状态由
    `TrExtractionRejection` 映射。
@@ -524,6 +517,11 @@ impl RoomsController {
    参数直接编译错误，要求显式写出来源（避免 ASP.NET Core 那样依赖复杂隐式规则）。
 6. **Push**：宏明确拒绝 `#[rpc(push = "...")]`，因为 Push 需要消耗请求 suffix 流，不能
    生成 unary body 端点；Push 仍由手写 `TrEndpointHandler` 逃生口实现。
+
+协议端 crate 只放**客户端与服务端共同使用的线上 DTO / 响应类型 / 类型头**。path、
+header、parts 这类从请求中解析出来的参数由 controller 方法签名直接声明，不应为了
+服务端框架的“请求对象”抽象把所有参数再包一层放到协议端；只有客户端确实需要编码成
+body 的领域值（例如聊天消息 `ChatPost`）才属于协议端契约。
 
 #### 3.4.3 controller 的公共基础能力
 
@@ -847,7 +845,7 @@ serve_tcp(listener, app, shutdown).await?;
 | --- | --- | --- | --- |
 | Call 查询 | `client.call::<RoomSvc>().describe_room(id)` | 成功返回 DTO；未知房间返回业务错误；类型头校验生效 | Call/`impl_of`/ClientProxy/错误映射 |
 | controller View | `View /im/v1/rooms` 与 `View /im/v1/rooms/{room_id}` | 列表返回；path 参数解析；未知房间返回业务错误 | View 生成、path 绑定与 client helper |
-| controller Post | `Post /im/v1/rooms` + `CreateRoom` body | 创建成功/参数错误；无认证 | Post 生成与 body 编解码 |
+| controller Post | `Post /im/v1/rooms/new/{name}`（path 参数） | 创建成功/参数错误；无认证；无需协议端请求 DTO | Post 生成与 path 参数绑定 |
 | controller Drop | `Drop /im/v1/rooms/{room_id}` | path 参数解析；回复无体；业务错误无副作用 | Drop 无体与 path 绑定 |
 | controller Head | `Head /im/v1/rooms/{room_id}` + `X-Room-Probe` header | 回复无体；header 缺失/非法在 handler 前 400；不执行写路径 | Head 无体、header 绑定（不是默认 Head） |
 | Pull | `open_pull_async` 打开房间事件流 | 两个客户端各自独立订阅、join tail、收到广播；取消/断开清理 | 宏 Pull、typed 响应、流生命周期基础 |
