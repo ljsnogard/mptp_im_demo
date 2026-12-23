@@ -92,5 +92,18 @@ E2E（真实 TCP + smux，`im_server` 测试内）覆盖：
 
 ## 5. Android 可行性测试
 
-（由并行的可行性探针补充：compio polling 后端 + `abs_art` + `mpmc-chan` + buffex_compio_adapt +
-smux/MPTP 客户端在 Android 模拟器上的编译与运行结果；见后续章节与报告路径。）
+见 `reports/2026-12-23-2150-android-compio-feasibility.md`。要点：
+
+- 探针 APK 与真实 `client_app` APK 均成功为 `x86_64-linux-android` 构建；
+- Android 实测（无 KVM / TCG）：compio `Runtime::new()` 在 `std::thread` 中 driver=Poll，
+  `abs_art` 的 `default_rt_()`/`local_scope()` 与 `mpmc-chan` 双向通信均通过；
+- 探针的 TCP/smux 两步因模拟器 guest 没有 IPv4 路由（`Network is unreachable`）失败，属于
+  环境问题；宿主侧同一代码路径对真实 `im_server` 握手成功；
+- 真实 `client_app` 在模拟器上验证了登录/注册、加入聊天室、进入 `#general` 文字频道、发送
+  `hello from android` 并由 Pull 回显——用 `adb reverse` 把 guest `127.0.0.1:7778` 转发到宿主
+  服务端（该模拟器网络无 IPv4 路由，正常模拟器应可直接访问 `10.0.2.2:7777`）；截图见
+  `reports/images/2026-12-23-android-{login,rooms,chat}.png`；
+- 无 KVM 的 TCG 模拟器通过自定义 ramdisk 设置 `ro.hw_timeout_multiplier=50`、`-memory 4096`
+  稳定运行，避免了 `system_server` 被 Watchdog 杀死；
+- 已确认 nsh 生成的 runner workspace 不读取 app `Cargo.toml` 的 `[patch]`；本产品使用一致的
+  git 依赖源，未触发同名不同源问题（若引入本地 path 依赖需改用 `.cargo/config.toml` 的 patch）。
