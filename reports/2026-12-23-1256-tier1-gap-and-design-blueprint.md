@@ -99,7 +99,7 @@ helper 接入插件客户端，以及 `im_demo` 的 Call、Pull、手写 Push �
 
 1. `mptp_serving` 目前仍只有 `RadixRouter`、`MptpServlet`、`AppServices`/
    `ConnectionServices` 等零件，没有可复用的最小装配/运行入口。
-2. `mptp_im_demo/server` 自己实现了 `build_router_`、`serve_connection_`、
+2. `mptp_im_demo/crates/server` 自己实现了 `build_router_`、`serve_connection_`、
    `accept_loop_`、`run_main` 以及 tokio/LocalSet 循环。
 3. 这不满足 G-T1-03 的验收条件“应用不复制 policy_e2e 的 `build_router_`/
    `with_connection_` 即可起服务”。正式 Host 可以留到 G-T2-11，但**最小可复用装配

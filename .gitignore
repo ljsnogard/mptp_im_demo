@@ -1,8 +1,8 @@
 target/
 .tmp/
 .nsh/
-client_app/.nsh/
-client_app/target/
+crates/client_app/.nsh/
+crates/client_app/target/
 # Android / packaging outputs
 *.apk
 *.aab

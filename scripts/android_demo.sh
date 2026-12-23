@@ -111,5 +111,5 @@ if ! (exec 3<>"/dev/tcp/127.0.0.1/$http_port") 2>/dev/null; then
 fi
 
 # 4) 运行 nsh 开发会话；这是持续运行的前台命令，Ctrl+C 结束。
-cd "$repo_dir/client_app"
+cd "$repo_dir/crates/client_app"
 exec nsh run --target android --device "$serial"

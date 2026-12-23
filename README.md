@@ -14,10 +14,10 @@
 
 | 目录 | 职责 |
 | --- | --- |
-| [`protocol`](protocol/src/lib.rs) | DTO、路径构造、输入校验、`AuthService`（`#[rpc(service)]`）与频道 Pull/Push 类型头元信息 |
-| [`server`](server/src/lib.rs) | 注册/登录 Call 服务、受保护的账号与房间/频道 controller、每文字频道手写 `Pull`/`Push`、Turso DB actor、compio + smux 装配 |
-| [`client`](client/src/lib.rs) | 后台连接线程：compio + smux、认证 token 插件、动态路径 controller 调用、每频道 Pull/Push 任务 |
-| [`client_app`](client_app/src/lib.rs) | nsh Rust GUI（Android/桌面开发目标） |
+| [`crates/protocol`](crates/protocol/src/lib.rs) | DTO、路径构造、输入校验、`AuthService`（`#[rpc(service)]`）与频道 Pull/Push 类型头元信息 |
+| [`crates/server`](crates/server/src/lib.rs) | 注册/登录 Call 服务、受保护的账号与房间/频道 controller、每文字频道手写 `Pull`/`Push`、Turso DB actor、compio + smux 装配 |
+| [`crates/client`](crates/client/src/lib.rs) | 后台连接线程：compio + smux、认证 token 插件、动态路径 controller 调用、每频道 Pull/Push 任务 |
+| [`crates/client_app`](crates/client_app/src/lib.rs) | nsh Rust GUI（Android/桌面开发目标） |
 
 ## 协议与端点
 
@@ -77,10 +77,10 @@ cargo run -p im_server -- --bind 127.0.0.1:7777 --db /tmp/im.db
 timeout 300 cargo test --workspace -- --test-threads=1
 
 # 客户端静态检查（独立 nsh workspace，不加入根 workspace）
-cd client_app
+cd crates/client_app
 nsh check
 
-# 构建 x86_64 Android APK（需配置 Android SDK/NDK；输出在 client_app/.nsh/out-*）
+# 构建 x86_64 Android APK（需配置 Android SDK/NDK；输出在 crates/client_app/.nsh/out-*）
 nsh package --target android --abi x86_64 -o .nsh/out-x86_64
 ```
 
@@ -94,7 +94,7 @@ nsh package --target android --abi x86_64 -o .nsh/out-x86_64
 ### 构建说明
 
 - `turso = "=0.8.4"` 的传递依赖 `branches ^0.4.3` 会解析到 0.4.6，而 0.4.6 在 nightly 上调用
-  已被移除的 `core::intrinsics::abort`；`server/Cargo.toml` 临时锁定 `branches = "=0.4.5"`，
+  已被移除的 `core::intrinsics::abort`；`crates/server/Cargo.toml` 临时锁定 `branches = "=0.4.5"`，
   待上游修复后移除。
 - 本仓库运行期间需要使用可写的 `CARGO_HOME`（环境提供时通常由外部配置）；请勿把 `.tmp`
   或构建产物提交。
@@ -126,7 +126,7 @@ done
 cargo run -p im_server
 
 # 终端 C：将客户端运行到模拟器
-cd client_app
+cd crates/client_app
 nsh run --target android --device emulator-5554
 ```
 

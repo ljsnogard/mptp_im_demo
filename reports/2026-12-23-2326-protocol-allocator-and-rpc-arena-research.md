@@ -55,8 +55,8 @@
 
 ### 1.2 本仓库 spike
 
-新增测试：`protocol/tests/allocator_spike_.rs`（需要新增的 dev-dependencies 在
-`protocol/Cargo.toml`：`abs_str`、`bumplist_alloc`、`mp_denco`）。
+新增测试：`crates/protocol/tests/allocator_spike_.rs`（需要新增的 dev-dependencies 在
+`crates/protocol/Cargo.toml`：`abs_str`、`bumplist_alloc`、`mp_denco`）。
 
 测试 DTO 使用 `abs_str::String<A>` 与 `Vec<ArenaChannel<A>, A>`，并按生产策略构造
 `BumpListAlloc<BigPage<SegregatedFit>>`。结果：
@@ -115,7 +115,7 @@ cargo test -p im_protocol --test allocator_spike_ --offline
   （默认 `B = DefaultBump`），并通过
   `<PluggableMptpClient<C, P> as Borrow<DefaultBump>>::borrow(client)` 取 arena 去做
   请求前缀/头表；响应解码目前调用 `decode_from_async_`，约束为
-  `Rep: TrDecode<Alloc = Global>`（`client/proxy_.rs` 多处）。
+  `Rep: TrDecode<Alloc = Global>`（`mptp_rpc/crates/rpc_core_v1/src/client/proxy_.rs` 多处）。
 
 结论：**客户端应由 Client（实际是 `PluggableMptpClient` / 底层 `MptpClient`）作为
 arena 的所有者和给 denco 传入 arena 的上层调用者。**
@@ -209,7 +209,7 @@ arena），而不是把 servlet 当 decode 调用者。当前实现依赖 `BumpL
 4. **宏**：`rpc_svc_macro` 的服务/控制器 `CallTy_`、方法签名与 dispatcher 需要能够
    把 `A` 从客户端/服务端各自传入；这是本次调研中最大的未决 API 改动，建议先在
    `mptp_rpc` 开 issue 定稿，再迁移 `im_protocol`。
-5. 本轮只新增了 `protocol/tests/allocator_spike_.rs` 与对应 dev-dependencies；
+5. 本轮只新增了 `crates/protocol/tests/allocator_spike_.rs` 与对应 dev-dependencies；
    不改任何 protocol/RPC 的公开 API，不改变现有 `Global` 行为。
 
 ## 4. 验收标准（后续实施时）

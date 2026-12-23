@@ -29,15 +29,15 @@ abs_mm = { git = "https://github.com/ljsnogard/abs_mm.git", branch = "dev/0.3.0"
 anylr = { git = "https://github.com/ljsnogard/anylr.rs.git", branch = "dev/0.2.0" }
 mm_ptr = { git = "https://github.com/ljsnogard/mm_ptr.git", branch = "dev/0.2.0" }
 abs_async_iter = { git = "https://github.com/ljsnogard/abs_async_iter.git" }
-abs_mptp = { path = "../../mptp_rpc/crates/abs_mptp" }
+abs_mptp = { path = "../../../mptp_rpc/crates/abs_mptp" }
 # 应用层消息队列：UI/会话/actor 命令一律走 mpmc-chan。
 mpmc_chan = { git = "https://github.com/ljsnogard/mpmc-chan.rs.git" }
 # 请求/回复的 oneshot 只用于 actor 回包，不替代 mpmc-chan 队列。
 futures = { version = "0.3" }
-rpc_core_v1 = { path = "../../mptp_rpc/crates/rpc_core_v1" }
-rpc_svc_macro = { path = "../../mptp_rpc/crates/rpc_svc_macro" }
-mptp_serving = { path = "../../mptp_rpc/crates/mptp_serving" }
-mptp_smux = { path = "../../mptp_rpc/crates/mptp_smux" }
+rpc_core_v1 = { path = "../../../mptp_rpc/crates/rpc_core_v1" }
+rpc_svc_macro = { path = "../../../mptp_rpc/crates/rpc_svc_macro" }
+mptp_serving = { path = "../../../mptp_rpc/crates/mptp_serving" }
+mptp_smux = { path = "../../../mptp_rpc/crates/mptp_smux" }
 smux_core = { git = "https://github.com/ljsnogard/smux_v1.rs.git", default-features = false }
 # 持久化：Turso 本地嵌入式异步 API（默认特性不依赖 tokio）。
 turso = { version = "=0.8.4", default-features = false }

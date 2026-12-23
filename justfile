@@ -12,13 +12,13 @@ default: package
 test:
     timeout 300 cargo test --manifest-path {{repo}}/Cargo.toml --workspace -- --test-threads=1
 
-# 对 client_app 运行 nsh check。
+# 对 crates/client_app 运行 nsh check。
 check:
-    cd {{repo}}/client_app && nsh check
+    cd {{repo}}/crates/client_app && nsh check
 
 # 一次过完成：workspace 测试 → nsh check → 打包 x86_64 Android APK。
 package: test check
-    cd {{repo}}/client_app && nsh package --target android --abi x86_64 -o .nsh/out-x86_64
+    cd {{repo}}/crates/client_app && nsh package --target android --abi x86_64 -o .nsh/out-x86_64
 
 # 一条命令启动 README 中的终端 A/B/C：模拟器窗口 + im_server + client_app。
 start:

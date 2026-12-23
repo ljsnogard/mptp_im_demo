@@ -65,7 +65,7 @@
 | --- | --- |
 | `cargo test --workspace -- --test-threads=1`（im_demo） | 通过：protocol 3 + 27 doc；server 15；client 5 + 7 doc；server 5 doc |
 | `cargo check -p im_server`（含测试） | 无警告（在最终清理后） |
-| `cd client_app && nsh check` | 通过（`✓ Checked mptp_im_demo_app`） |
+| `cd crates/client_app && nsh check` | 通过（`✓ Checked mptp_im_demo_app`） |
 | `mptp_rpc` `cargo check --workspace` | 通过 |
 | `mptp_rpc` `cargo test -p rpc_core_v1 --lib` | 32 passed |
 
